@@ -15,11 +15,12 @@ dependencies = [
     "torch>=1.12.1",
     "torchvision",
     "torchinfo>=1.8.0",
+    "neuraloperator",
     "omegaconf>=2.3.0",
     "schema>=0.7.5",
     "torchlayers",
     "kornia",
-    "wheel",
+    "wheel"
 ]
 license = "Apache-2.0 WITH LLVM-exception"
 
