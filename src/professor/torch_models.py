@@ -9,7 +9,14 @@ import torch.nn as nn
 import numpy as np
 from torchlayers.upsample import ConvPixelShuffle  # type: ignore[import-untyped]
 from typing import cast, Dict, Iterable, Optional, Sequence, Union
-from professor.layers import AddCoords, ResBlock, UpscaleBlock2D, UpscaleBlock3D, UpscaleBlock3DSpectral
+from professor.layers import (
+    AddCoords,
+    ResBlock,
+    UpscaleBlock2D,
+    UpscaleBlock2DSpectral,
+    UpscaleBlock3D,
+    UpscaleBlock3DSpectral,
+)
 
 
 class RB(nn.Module):
@@ -317,6 +324,100 @@ class Generator2D(nn.Module):
         )
         layers.append(last_layer)
 
+        self.main: nn.Sequential = nn.Sequential(*layers)
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        return self.main(input)
+
+
+class Generator2DSpectral(nn.Module):
+    def __init__(
+        self,
+        input_size: int,
+        im_size: int,
+        num_channels: int,
+        min_features: int = 64,
+        max_features: int = 512,
+        first_layer: nn.Module | None = None,
+        last_layer: nn.Module | None = None,
+        use_batch_norm: bool = True,
+        y_kernel: int = 4,
+        x_kernel: int = 4,
+        n_modes: int = 8,
+        act_fun: str = "ReLU",
+        upscale_type: str = "nearest",
+        residual: bool = False,
+        last_bias: bool = False,
+        **_,
+    ) -> None:
+        """Generate a 2D field with spectral convolutions at larger resolutions."""
+        super().__init__()
+
+        if first_layer is None:
+            first_layer = nn.Identity()
+        if last_layer is None:
+            last_layer = nn.Tanh()
+
+        n_layers = np.log2(im_size) - 1
+        if np.floor(n_layers) != n_layers:
+            print(f"warning: output_size ({im_size}) is not a power of 2")
+        n_layers = int(np.floor(n_layers))
+        out_features = np.minimum(min_features * 2**n_layers, max_features)
+        layer_size = (y_kernel, x_kernel)
+
+        layers: list[nn.Module] = [first_layer]
+        reshape_layers: list[nn.Module] = [nn.ConvTranspose2d(input_size, out_features, layer_size, 1, 0, bias=False)]
+        if use_batch_norm:
+            reshape_layers.append(nn.BatchNorm2d(out_features))
+        reshape_layers.append(build_activation(act_fun))
+        layers.append(nn.Sequential(*reshape_layers))
+
+        upscale_kernel_size = 3
+        if upscale_type == "transpose":
+            upscale_kernel_size = 4
+        layer_defs = _build_middle_layer_schedule(im_size, layer_size, out_features, min_features)
+        for in_features, out_features, min_axis in zip(*layer_defs):
+            if min_axis >= 32:
+                axis_modes = min(min_axis // 16, n_modes)
+                layers.append(
+                    UpscaleBlock2DSpectral(
+                        in_features,
+                        out_features,
+                        num_modes=(axis_modes, axis_modes),
+                        upscale_factor=2,
+                        batch_norm=use_batch_norm,
+                        upscale_type=upscale_type,
+                        activation_function=build_activation(act_fun),
+                        residual=residual,
+                    )
+                )
+            else:
+                layers.append(
+                    UpscaleBlock2D(
+                        in_features,
+                        out_features,
+                        kernel_size=upscale_kernel_size,
+                        upscale_factor=2,
+                        batch_norm=use_batch_norm,
+                        upscale_type=upscale_type,
+                        activation_function=build_activation(act_fun),
+                        residual=residual,
+                    )
+                )
+
+        layers.append(
+            UpscaleBlock2DSpectral(
+                min_features,
+                num_channels,
+                num_modes=(n_modes, n_modes),
+                upscale_factor=2,
+                upscale_type=upscale_type,
+                batch_norm=False,
+                bias=last_bias,
+                residual=False,
+            )
+        )
+        layers.append(last_layer)
         self.main: nn.Sequential = nn.Sequential(*layers)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
@@ -1427,6 +1528,24 @@ def build_generator(
 
     elif generator_type == "2D":
         return Generator2D(
+            input_size,
+            im_size,
+            num_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            last_layer=last_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=y_kernel,
+            x_kernel=x_kernel,
+            act_fun=act_fun,
+            upscale_type=upscale_type,
+            residual=residual,
+            last_bias=last_bias,
+        )
+
+    elif generator_type == "2D-spectral":
+        return Generator2DSpectral(
             input_size,
             im_size,
             num_channels,

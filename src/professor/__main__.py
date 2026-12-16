@@ -22,11 +22,12 @@ GENERATOR_ACTIVATION_FUNCTIONS = (
 GENERATOR_TYPES = (
     "legacy",
     "2D",
+    "2D-spectral",
     "2D-fno-tuning",
     "2D-resize-resnet",
     "3D-triplane",
     "3D-voxel",
-    "3D-spectral"
+    "3D-spectral",
 )
 
 

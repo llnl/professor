@@ -694,6 +694,7 @@ def build_template_config(
     available_generators = {
         "legacy": "professor.torch_models.Generator",
         "2D": "professor.torch_models.Generator2D",
+        "2D-spectral": "professor.torch_models.Generator2DSpectral",
         "2D-resize-resnet": "professor.torch_models.GenResizeResNet",
         "3D-triplane": "professor.torch_models.Generator3DTriplane",
         "3D-spectral": "professor.torch_models.Generator3DSpectral",
@@ -713,7 +714,7 @@ def build_template_config(
         params["use_batch_norm"] = False
 
     # Save generator specific options
-    if generator_type in ["2D", "3D-triplane", "3D-spectral", "3D-voxel"]:
+    if generator_type in ["2D", "2D-spectral", "3D-triplane", "3D-spectral", "3D-voxel"]:
         params["upscale_type"] = upscale_type
         params["residual"] = residual
 
@@ -729,7 +730,7 @@ def build_template_config(
     if generator_type in ["3D-triplane"]:
         params["intermediate_channels"] = intermediate_channels
 
-    if generator_type == "3D-spectral":
+    if generator_type in ["2D-spectral", "3D-spectral"]:
         # Note: some layers in this model type do not support half precision
         conf["model"]["pytorch"]["execution"]["half_precision"] = False
 
