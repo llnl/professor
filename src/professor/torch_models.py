@@ -262,6 +262,7 @@ class Generator2D(nn.Module):
         upscale_type: str = "nearest",
         residual: bool = False,
         last_bias: bool = False,
+        fno_correction: bool = False,
         **_,
     ) -> None:
         super().__init__()
@@ -586,9 +587,8 @@ class Generator3DSpectral(nn.Module):
 
         # Build the reshape layer
         l1_out_features = np.minimum(min_features * 2**n_layers, max_features)
-        first_kernel = (z_kernel, y_kernel, x_kernel)
         reshape_layers: list[nn.Module] = [
-            nn.ConvTranspose3d(input_size, l1_out_features, first_kernel, 1, 0, bias=False)
+            nn.ConvTranspose3d(input_size, l1_out_features, layer_size, 1, 0, bias=False)
         ]
         if use_batch_norm:
             reshape_layers.append(nn.BatchNorm3d(l1_out_features))
@@ -639,6 +639,7 @@ class Generator3DSpectral(nn.Module):
                 num_modes=(n_modes, n_modes, n_modes),
                 upscale_factor=2,
                 upscale_type=upscale_type,
+                batch_norm=False,
                 bias=last_bias,
                 residual=False,
             )

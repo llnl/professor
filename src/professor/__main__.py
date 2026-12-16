@@ -25,7 +25,7 @@ GENERATOR_TYPES = (
     "2D-resize-resnet",
     "3D-triplane",
     "3D-voxel",
-    # "3D-spectral"
+    "3D-spectral"
 )
 
 
