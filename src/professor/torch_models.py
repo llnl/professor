@@ -262,7 +262,6 @@ class Generator2D(nn.Module):
         upscale_type: str = "nearest",
         residual: bool = False,
         last_bias: bool = False,
-        fno_correction: bool = False,
         **_,
     ) -> None:
         super().__init__()
@@ -322,6 +321,91 @@ class Generator2D(nn.Module):
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         return self.main(input)
+
+
+class Generator2DWithFNOTuning(nn.Module):
+    def __init__(
+        self,
+        input_size: int,
+        im_size: int,
+        num_channels: int,
+        min_features: int = 64,
+        max_features: int = 512,
+        first_layer: nn.Module = nn.Identity(),
+        last_layer: nn.Module = nn.Tanh(),
+        use_batch_norm: bool = True,
+        y_kernel: int = 4,
+        x_kernel: int = 4,
+        act_fun: str = "ReLU",
+        upscale_type: str = "nearest",
+        residual: bool = False,
+        last_bias: bool = False,
+        fno_scale: float = 0.1,
+        fno_nmodes: int = 8,
+        **_,
+    ) -> None:
+        super().__init__()
+        from neuralop.models import FNO
+
+        # Choose starting size
+        n_layers = np.log2(im_size) - 1
+        if np.floor(n_layers) != n_layers:
+            print(f"warning: output_size ({im_size}) is not a power of 2")
+        n_layers = int(np.floor(n_layers))
+        l1_out_features = np.minimum(min_features * 2**n_layers, max_features)
+        first_kernel = (y_kernel, x_kernel)
+
+        # Build the first layers
+        layers: list[nn.Module] = [first_layer]
+        reshape_layers: list[nn.Module] = [
+            nn.ConvTranspose2d(input_size, l1_out_features, first_kernel, 1, 0, bias=False)
+        ]
+        if use_batch_norm:
+            reshape_layers.append(nn.BatchNorm2d(l1_out_features))
+        reshape_layers.append(build_activation(act_fun))
+        layers.append(nn.Sequential(*reshape_layers))
+
+        # Build middle layers
+        upscale_kernel_size = 3
+        if upscale_type == "transpose":
+            upscale_kernel_size = 4
+
+        layer_defs = _build_middle_layer_schedule(im_size, first_kernel, l1_out_features, min_features)
+        for in_features, out_features, _ in zip(*layer_defs):
+            layers.append(
+                UpscaleBlock2D(
+                    in_features,
+                    out_features,
+                    kernel_size=upscale_kernel_size,
+                    bias=False,
+                    batch_norm=use_batch_norm,
+                    upscale_type=upscale_type,
+                    activation_function=build_activation(act_fun),
+                    residual=residual,
+                )
+            )
+
+        self.main: nn.Sequential = nn.Sequential(*layers)
+
+        self.fno_scale = fno_scale
+        self.fno = FNO(n_modes=(fno_nmodes, fno_nmodes), hidden_channels=32, in_channels=layer_defs[1][-1], out_channels=num_channels, n_layers=2)
+
+        self.last_upscale = UpscaleBlock2D(
+            min_features,
+            num_channels,
+            kernel_size=upscale_kernel_size,
+            bias=last_bias,
+            batch_norm=False,
+            upscale_type=upscale_type,
+            residual=False,
+        )
+        self.last_layer = last_layer
+       
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        a = self.main(input)
+        b = self.fno(a)
+        c = self.last_upscale(a + self.fno_scale * b)
+        return self.last_layer(c)
 
 
 class Generator3D(nn.Module):
@@ -1377,6 +1461,24 @@ def build_generator(
             last_bias=last_bias,
             y_pixels=y_pixels,
             x_pixels=x_pixels,
+        )
+
+    elif generator_type == "2D-fno-tuning":
+        Generator2DWithFNOTuning(
+            input_size,
+            im_size,
+            num_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            last_layer=last_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=y_kernel,
+            x_kernel=x_kernel,
+            act_fun=act_fun,
+            upscale_type=upscale_type,
+            residual=residual,
+            last_bias=last_bias,
         )
 
     elif generator_type == "3D-triplane":
