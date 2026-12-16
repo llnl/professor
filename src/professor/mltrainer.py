@@ -679,8 +679,8 @@ def main(args: argparse.Namespace) -> None:
 
     train_loader_kwargs = {}
     if args.dataloader_workers > 0:
-            train_loader_kwargs["prefetch_factor"] = args.prefetch_factor
-            train_loader_kwargs["persistent_workers"] = args.persistent_workers
+        train_loader_kwargs["prefetch_factor"] = args.prefetch_factor
+        train_loader_kwargs["persistent_workers"] = args.persistent_workers
 
     train_loader = DataLoader(
         TrainDataset,
