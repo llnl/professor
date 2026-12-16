@@ -688,10 +688,9 @@ def main(args: argparse.Namespace) -> None:
         sampler=train_sampler,
         num_workers=args.dataloader_workers,
         multiprocessing_context=multiprocessing_context,
-        prefetch_factor=1,
         drop_last=os.environ.get("PROF_DROP_LAST", "0") == "1",
         pin_memory=args.pin_memory,
-        **train_loader_kwargs
+        **train_loader_kwargs,
     )
 
     val_loader = torch.utils.data.DataLoader(
