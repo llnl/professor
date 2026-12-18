@@ -602,6 +602,8 @@ def main(args: argparse.Namespace) -> None:
         coord_channels=coord_channels,
         y_pixels=n_pixels_y,
         x_pixels=n_pixels_x,
+        fno_scale=getattr(args, "fno_scale", 0.1),
+        fno_nmodes=getattr(args, "fno_nmodes", 8),
     )
 
     if rank == 0:
@@ -790,6 +792,8 @@ def main(args: argparse.Namespace) -> None:
             use_batch_norm=use_batch_norm,
             res_blocks=res_blocks,
             coord_channels=coord_channels,
+            fno_scale=getattr(args, "fno_scale", 0.1),
+            fno_nmodes=getattr(args, "fno_nmodes", 8),
             field_offset=field_offset if use_field_scaling else None,
             field_scale=field_scale if use_field_scaling else None,
             input_offset=input_offset if use_input_scaling else None,

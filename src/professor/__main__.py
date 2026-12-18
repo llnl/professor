@@ -249,6 +249,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Generator type",
     )
     parser.add_argument(
+        "--fno-scale",
+        type=float,
+        default=0.1,
+        help="2D-fno-tuning generator: scale applied to the FNO feature correction.",
+    )
+    parser.add_argument(
+        "--fno-nmodes",
+        type=int,
+        default=8,
+        help="2D-fno-tuning generator: number of Fourier modes per spatial dimension.",
+    )
+    parser.add_argument(
         "--act-fun",
         type=str,
         default="ReLU",

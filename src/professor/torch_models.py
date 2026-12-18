@@ -365,14 +365,19 @@ class Generator2DWithFNOTuning(Generator2D):
             act_fun=act_fun,
             upscale_type=upscale_type,
             residual=residual,
-            last_bias=last_bias
+            last_bias=last_bias,
         )
         from neuralop.models import FNO
 
         self.fno_scale = fno_scale
-        self.fno = FNO(n_modes=(fno_nmodes, fno_nmodes), hidden_channels=32, in_channels=self.min_features, out_channels=num_channels, n_layers=2)
+        self.fno = FNO(
+            n_modes=(fno_nmodes, fno_nmodes),
+            hidden_channels=32,
+            in_channels=self.min_features,
+            out_channels=self.min_features,
+            n_layers=2,
+        )
 
-       
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         a = self.main(input)
         b = self.fno(a)
@@ -1473,6 +1478,8 @@ def build_generator(
     coord_channels: bool = True,
     y_pixels: Optional[int] = None,
     x_pixels: Optional[int] = None,
+    fno_scale: float = 0.1,
+    fno_nmodes: int = 8,
 ) -> nn.Module:
 
     if generator_type == "legacy":
@@ -1548,7 +1555,7 @@ def build_generator(
         )
 
     elif generator_type == "2D-fno-tuning":
-        Generator2DWithFNOTuning(
+        return Generator2DWithFNOTuning(
             input_size,
             im_size,
             num_channels,
@@ -1563,6 +1570,8 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            fno_scale=fno_scale,
+            fno_nmodes=fno_nmodes,
         )
 
     elif generator_type == "3D-triplane":
