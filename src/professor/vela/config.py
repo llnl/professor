@@ -724,13 +724,13 @@ def build_template_config(
     if generator_type in ["3D-triplane", "3D-spectral", "3D-voxel"]:
         dims["z_pixels"] = z_pixels
         params["z_kernel"] = z_kernel
+        params["x_pixels"] = x_pixels
+        params["y_pixels"] = y_pixels
+        params["z_pixels"] = z_pixels
         conf["model"]["pytorch"]["invocation"]["params"]["last_layer"]["invocation"]["params"]["n_dims"] = 3
 
     if generator_type in ["3D-triplane"]:
         params["intermediate_channels"] = intermediate_channels
-        params["x_pixels"] = x_pixels
-        params["y_pixels"] = y_pixels
-        params["z_pixels"] = z_pixels
 
     if generator_type == "3D-spectral":
         # Note: some layers in this model type do not support half precision

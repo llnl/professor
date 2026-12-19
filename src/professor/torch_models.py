@@ -641,6 +641,9 @@ class Generator3DSpectral(nn.Module):
         residual: bool = False,
         act_fun: str = "ReLU",
         last_bias: bool = False,
+        x_pixels: Optional[int] = None,
+        y_pixels: Optional[int] = None,
+        z_pixels: Optional[int] = None,
         **_,
     ) -> None:
         """
@@ -651,12 +654,46 @@ class Generator3DSpectral(nn.Module):
         self.first_layer: nn.Module = first_layer
         self.last_layer: nn.Module = last_layer
 
-        n_layers = np.log2(im_size) - 1
-        if np.floor(n_layers) != n_layers:
-            print(f"warning: output_size ({im_size}) is not a power of 2")
-        n_layers = int(np.floor(n_layers))
-        out_features = np.minimum(min_features * 2**n_layers, max_features)
-        layer_size = (x_kernel, y_kernel, z_kernel)
+        kernels = (x_kernel, y_kernel, z_kernel)
+        if any(kernel <= 0 for kernel in kernels):
+            raise ValueError(f"x_kernel, y_kernel, and z_kernel must be positive, got {kernels}")
+        if im_size <= 0:
+            raise ValueError(f"im_size must be positive, got {im_size}")
+
+        max_kernel = max(kernels)
+        if im_size % max_kernel != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be divisible by max(x_kernel, y_kernel, z_kernel) ({max_kernel})"
+            )
+
+        scale_factor = im_size // max_kernel
+        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be max(x_kernel, y_kernel, z_kernel) ({max_kernel}) times "
+                "a power of 2 with at least one upscaling stage"
+            )
+
+        n_stages = scale_factor.bit_length() - 1
+        output_shape = tuple(kernel * scale_factor for kernel in kernels)
+        field_x = output_shape[0]
+        field_y = output_shape[1]
+        field_z = output_shape[2]
+        if x_pixels is not None:
+            field_x = x_pixels
+        if y_pixels is not None:
+            field_y = y_pixels
+        if z_pixels is not None:
+            field_z = z_pixels
+        field_shape = (field_x, field_y, field_z)
+        if output_shape != field_shape:
+            raise ValueError(
+                f"x_kernel, y_kernel, z_kernel ({x_kernel}, {y_kernel}, {z_kernel}) give a "
+                f"{output_shape[0]} x {output_shape[1]} x {output_shape[2]} output, but the fields are "
+                f"{field_shape[0]} x {field_shape[1]} x {field_shape[2]}: the kernels need the fields' aspect ratio"
+            )
+
+        features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
+        out_features = features[0]
 
         # Build first layers
         layers: list[nn.Module] = [self.first_layer]
@@ -681,8 +718,8 @@ class Generator3DSpectral(nn.Module):
         if upscale_type == "transpose":
             upscale_kernel_size = 4
 
-        layer_defs = _build_middle_layer_schedule(im_size, layer_size, out_features, min_features)
-        for in_features, out_features, min_axis in zip(*layer_defs):
+        min_axes = [min(kernels) * 2**stage for stage in range(n_stages - 1)]
+        for in_features, out_features, min_axis in zip(features[:-1], features[1:], min_axes, strict=True):
             if min_axis >= 32:
                 # Limit the number of modes for small images
                 axis_modes = min(min_axis // 16, n_modes)
@@ -715,7 +752,7 @@ class Generator3DSpectral(nn.Module):
         # Build the final layers
         layers.append(
             UpscaleBlock3DSpectral(
-                min_features,
+                features[-1],
                 num_channels,
                 num_modes=(n_modes, n_modes, n_modes),
                 upscale_factor=2,
@@ -751,6 +788,9 @@ class Generator3DVoxel(nn.Module):
         residual: bool = False,
         act_fun: str = "ReLU",
         last_bias: bool = False,
+        x_pixels: Optional[int] = None,
+        y_pixels: Optional[int] = None,
+        z_pixels: Optional[int] = None,
         **_,
     ) -> None:
         """
@@ -761,12 +801,46 @@ class Generator3DVoxel(nn.Module):
         self.first_layer: nn.Module = first_layer
         self.last_layer: nn.Module = last_layer
 
-        n_layers = np.log2(im_size) - 1
-        if np.floor(n_layers) != n_layers:
-            print(f"warning: output_size ({im_size}) is not a power of 2")
-        n_layers = int(np.floor(n_layers))
-        out_features = np.minimum(min_features * 2**n_layers, max_features)
-        layer_size = (x_kernel, y_kernel, z_kernel)
+        kernels = (x_kernel, y_kernel, z_kernel)
+        if any(kernel <= 0 for kernel in kernels):
+            raise ValueError(f"x_kernel, y_kernel, and z_kernel must be positive, got {kernels}")
+        if im_size <= 0:
+            raise ValueError(f"im_size must be positive, got {im_size}")
+
+        max_kernel = max(kernels)
+        if im_size % max_kernel != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be divisible by max(x_kernel, y_kernel, z_kernel) ({max_kernel})"
+            )
+
+        scale_factor = im_size // max_kernel
+        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be max(x_kernel, y_kernel, z_kernel) ({max_kernel}) times "
+                "a power of 2 with at least one upscaling stage"
+            )
+
+        n_stages = scale_factor.bit_length() - 1
+        output_shape = tuple(kernel * scale_factor for kernel in kernels)
+        field_x = output_shape[0]
+        field_y = output_shape[1]
+        field_z = output_shape[2]
+        if x_pixels is not None:
+            field_x = x_pixels
+        if y_pixels is not None:
+            field_y = y_pixels
+        if z_pixels is not None:
+            field_z = z_pixels
+        field_shape = (field_x, field_y, field_z)
+        if output_shape != field_shape:
+            raise ValueError(
+                f"x_kernel, y_kernel, z_kernel ({x_kernel}, {y_kernel}, {z_kernel}) give a "
+                f"{output_shape[0]} x {output_shape[1]} x {output_shape[2]} output, but the fields are "
+                f"{field_shape[0]} x {field_shape[1]} x {field_shape[2]}: the kernels need the fields' aspect ratio"
+            )
+
+        features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
+        out_features = features[0]
 
         # Build first layers
         layers: list[nn.Module] = [self.first_layer]
@@ -794,8 +868,7 @@ class Generator3DVoxel(nn.Module):
         if upscale_type == "transpose":
             upscale_kernel_size = 4
 
-        layer_defs = _build_middle_layer_schedule(im_size, layer_size, out_features, min_features)
-        for in_features, out_features, _ in zip(*layer_defs):
+        for in_features, out_features in zip(features[:-1], features[1:], strict=True):
             layers.append(
                 UpscaleBlock3D(
                     in_features,
@@ -813,7 +886,7 @@ class Generator3DVoxel(nn.Module):
         # Build the final layers
         layers.append(
             UpscaleBlock3D(
-                min_features,
+                features[-1],
                 num_channels,
                 kernel_size=upscale_kernel_size,
                 upscale_factor=2,
@@ -1521,5 +1594,8 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            x_pixels=x_pixels,
+            y_pixels=y_pixels,
+            z_pixels=z_pixels,
         )
     raise Exception(f"Unrecognized generator type: {generator_type}")
