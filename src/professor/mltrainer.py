@@ -618,6 +618,7 @@ def main(args: argparse.Namespace) -> None:
         coord_channels=coord_channels,
         y_pixels=n_pixels_y,
         x_pixels=n_pixels_x,
+        z_pixels=n_pixels_z,
     )
 
     if rank == 0:

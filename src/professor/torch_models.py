@@ -474,6 +474,9 @@ class Generator3DTriplane(nn.Module):
         residual: bool = False,
         act_fun: str = "ReLU",
         last_bias: bool = False,
+        x_pixels: Optional[int] = None,
+        y_pixels: Optional[int] = None,
+        z_pixels: Optional[int] = None,
         **_,
     ) -> None:
         """
@@ -485,51 +488,98 @@ class Generator3DTriplane(nn.Module):
         if intermediate_channels == 0:
             intermediate_channels = num_channels
 
-        # Note: we are forwarding all arguments to the child generators except for the last layer
+        kernels = (x_kernel, y_kernel, z_kernel)
+        if any(kernel <= 0 for kernel in kernels):
+            raise ValueError(f"x_kernel, y_kernel, and z_kernel must be positive, got {kernels}")
+        if im_size <= 0:
+            raise ValueError(f"im_size must be positive, got {im_size}")
+
+        max_kernel = max(kernels)
+        if im_size % max_kernel != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be divisible by max(x_kernel, y_kernel, z_kernel) ({max_kernel})"
+            )
+
+        scale_factor = im_size // max_kernel
+        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be max(x_kernel, y_kernel, z_kernel) ({max_kernel}) times "
+                "a power of 2 with at least one upscaling stage"
+            )
+
+        output_shape = tuple(kernel * scale_factor for kernel in kernels)
+        field_x = output_shape[0]
+        field_y = output_shape[1]
+        field_z = output_shape[2]
+        if x_pixels is not None:
+            field_x = x_pixels
+        if y_pixels is not None:
+            field_y = y_pixels
+        if z_pixels is not None:
+            field_z = z_pixels
+        field_shape = (field_x, field_y, field_z)
+        if output_shape != field_shape:
+            raise ValueError(
+                f"x_kernel, y_kernel, z_kernel ({x_kernel}, {y_kernel}, {z_kernel}) give a "
+                f"{output_shape[0]} x {output_shape[1]} x {output_shape[2]} output, but the fields are "
+                f"{field_shape[0]} x {field_shape[1]} x {field_shape[2]}: the kernels need the fields' aspect ratio"
+            )
+
+        xz_im_size = max(x_kernel, z_kernel) * scale_factor
+        yz_im_size = max(y_kernel, z_kernel) * scale_factor
+        xy_im_size = max(x_kernel, y_kernel) * scale_factor
+
+        # Each child returns a projection in the axis order consumed by forward.
         self.generator_x: Generator2D = Generator2D(
             input_size,
-            im_size,
-            intermediate_channels,
-            min_features=min_features,
-            max_features=max_features,
-            first_layer=first_layer,
-            use_batch_norm=use_batch_norm,
-            y_kernel=z_kernel,
-            x_kernel=y_kernel,
-            upscale_type=upscale_type,
-            act_fun=act_fun,
-            last_bias=last_bias,
-            residual=residual,
-        )
-        self.generator_y: Generator2D = Generator2D(
-            input_size,
-            im_size,
-            intermediate_channels,
-            min_features=min_features,
-            max_features=max_features,
-            first_layer=first_layer,
-            use_batch_norm=use_batch_norm,
-            y_kernel=z_kernel,
-            x_kernel=x_kernel,
-            upscale_type=upscale_type,
-            act_fun=act_fun,
-            last_bias=last_bias,
-            residual=residual,
-        )
-        self.generator_z: Generator2D = Generator2D(
-            input_size,
-            im_size,
+            yz_im_size,
             intermediate_channels,
             min_features=min_features,
             max_features=max_features,
             first_layer=first_layer,
             use_batch_norm=use_batch_norm,
             y_kernel=y_kernel,
-            x_kernel=x_kernel,
+            x_kernel=z_kernel,
             upscale_type=upscale_type,
             act_fun=act_fun,
             last_bias=last_bias,
             residual=residual,
+            y_pixels=y_pixels,
+            x_pixels=z_pixels,
+        )
+        self.generator_y: Generator2D = Generator2D(
+            input_size,
+            xz_im_size,
+            intermediate_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=x_kernel,
+            x_kernel=z_kernel,
+            upscale_type=upscale_type,
+            act_fun=act_fun,
+            last_bias=last_bias,
+            residual=residual,
+            y_pixels=x_pixels,
+            x_pixels=z_pixels,
+        )
+        self.generator_z: Generator2D = Generator2D(
+            input_size,
+            xy_im_size,
+            intermediate_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=x_kernel,
+            x_kernel=y_kernel,
+            upscale_type=upscale_type,
+            act_fun=act_fun,
+            last_bias=last_bias,
+            residual=residual,
+            y_pixels=x_pixels,
+            x_pixels=y_pixels,
         )
 
         reconstruction_layers: list[nn.Module] = [
@@ -1353,6 +1403,7 @@ def build_generator(
     coord_channels: bool = True,
     y_pixels: Optional[int] = None,
     x_pixels: Optional[int] = None,
+    z_pixels: Optional[int] = None,
 ) -> nn.Module:
 
     if generator_type == "legacy":
@@ -1429,6 +1480,9 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            x_pixels=x_pixels,
+            y_pixels=y_pixels,
+            z_pixels=z_pixels,
         )
 
     elif generator_type == "3D-spectral":
