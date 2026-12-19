@@ -8,8 +8,9 @@ import torch
 import torch.nn as nn
 import numpy as np
 from torchlayers.upsample import ConvPixelShuffle  # type: ignore[import-untyped]
-from typing import cast, Dict, Iterable, Optional, Sequence, Union
+from typing import cast, Dict, Optional, Sequence, Union
 from professor.layers import AddCoords, ResBlock, UpscaleBlock2D, UpscaleBlock3D, UpscaleBlock3DSpectral
+from professor.kernel_selection import resolve_kernel_schedule
 
 
 class RB(nn.Module):
@@ -27,26 +28,6 @@ def weights_init(m: nn.Module) -> None:
     elif classname.find("BatchNorm") != -1:
         nn.init.normal_(cast(torch.Tensor, m.weight.data), 1.0, 0.02)
         nn.init.constant_(cast(torch.Tensor, m.bias.data), 0)
-
-
-def _build_middle_layer_schedule(
-    im_size: int, input_size: Iterable[int], input_features: int, min_features: int
-) -> tuple[list[int], list[int], list[int]]:
-    """
-    Helper function to build input features, output features, and current size for
-    the middle layers of a network
-    """
-    min_axis = min(input_size)
-    n_layers = int(np.ceil(np.log2(im_size // (2 * min_axis))))
-
-    f_back = [min(input_features, min_features * 2**ii) for ii in range(n_layers + 1)]
-    f_back[-1] = input_features
-    f_forward = f_back[::-1]
-    layer_input_features = f_forward[:-1]
-    layer_output_features = f_forward[1:]
-    layer_min_axis = [min_axis * 2**ii for ii in range(n_layers)]
-
-    return layer_input_features, layer_output_features, layer_min_axis
 
 
 def build_activation(activation_name: str) -> nn.Module:
@@ -262,17 +243,19 @@ class Generator2D(nn.Module):
         upscale_type: str = "nearest",
         residual: bool = False,
         last_bias: bool = False,
+        y_pixels: Optional[int] = None,
+        x_pixels: Optional[int] = None,
         **_,
     ) -> None:
         super().__init__()
 
-        # Choose starting size
-        n_layers = np.log2(im_size) - 1
-        if np.floor(n_layers) != n_layers:
-            print(f"warning: output_size ({im_size}) is not a power of 2")
-        n_layers = int(np.floor(n_layers))
-        l1_out_features = np.minimum(min_features * 2**n_layers, max_features)
+        # Validate the requested kernel size before constructing the model
         first_kernel = (y_kernel, x_kernel)
+        schedule = resolve_kernel_schedule(first_kernel, im_size, (y_pixels, x_pixels))
+        n_stages = schedule.n_stages
+
+        features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
+        l1_out_features = features[0]
 
         # Build the first layers
         layers: list[nn.Module] = [first_layer]
@@ -289,8 +272,7 @@ class Generator2D(nn.Module):
         if upscale_type == "transpose":
             upscale_kernel_size = 4
 
-        layer_defs = _build_middle_layer_schedule(im_size, first_kernel, l1_out_features, min_features)
-        for in_features, out_features, _ in zip(*layer_defs):
+        for in_features, out_features in zip(features[:-1], features[1:], strict=True):
             layers.append(
                 UpscaleBlock2D(
                     in_features,
@@ -306,7 +288,7 @@ class Generator2D(nn.Module):
 
         layers.append(
             UpscaleBlock2D(
-                min_features,
+                features[-1],
                 num_channels,
                 kernel_size=upscale_kernel_size,
                 bias=last_bias,
@@ -444,6 +426,9 @@ class Generator3DTriplane(nn.Module):
         residual: bool = False,
         act_fun: str = "ReLU",
         last_bias: bool = False,
+        x_pixels: Optional[int] = None,
+        y_pixels: Optional[int] = None,
+        z_pixels: Optional[int] = None,
         **_,
     ) -> None:
         """
@@ -455,51 +440,65 @@ class Generator3DTriplane(nn.Module):
         if intermediate_channels == 0:
             intermediate_channels = num_channels
 
-        # Note: we are forwarding all arguments to the child generators except for the last layer
+        kernels = (x_kernel, y_kernel, z_kernel)
+        schedule = resolve_kernel_schedule(kernels, im_size, (x_pixels, y_pixels, z_pixels))
+        scale_factor = schedule.scale_factor
+
+        xz_im_size = max(x_kernel, z_kernel) * scale_factor
+        yz_im_size = max(y_kernel, z_kernel) * scale_factor
+        xy_im_size = max(x_kernel, y_kernel) * scale_factor
+
+        # Each child returns a projection in the axis order consumed by forward.
         self.generator_x: Generator2D = Generator2D(
             input_size,
-            im_size,
-            intermediate_channels,
-            min_features=min_features,
-            max_features=max_features,
-            first_layer=first_layer,
-            use_batch_norm=use_batch_norm,
-            y_kernel=z_kernel,
-            x_kernel=y_kernel,
-            upscale_type=upscale_type,
-            act_fun=act_fun,
-            last_bias=last_bias,
-            residual=residual,
-        )
-        self.generator_y: Generator2D = Generator2D(
-            input_size,
-            im_size,
-            intermediate_channels,
-            min_features=min_features,
-            max_features=max_features,
-            first_layer=first_layer,
-            use_batch_norm=use_batch_norm,
-            y_kernel=z_kernel,
-            x_kernel=x_kernel,
-            upscale_type=upscale_type,
-            act_fun=act_fun,
-            last_bias=last_bias,
-            residual=residual,
-        )
-        self.generator_z: Generator2D = Generator2D(
-            input_size,
-            im_size,
+            yz_im_size,
             intermediate_channels,
             min_features=min_features,
             max_features=max_features,
             first_layer=first_layer,
             use_batch_norm=use_batch_norm,
             y_kernel=y_kernel,
-            x_kernel=x_kernel,
+            x_kernel=z_kernel,
             upscale_type=upscale_type,
             act_fun=act_fun,
             last_bias=last_bias,
             residual=residual,
+            y_pixels=y_pixels,
+            x_pixels=z_pixels,
+        )
+        self.generator_y: Generator2D = Generator2D(
+            input_size,
+            xz_im_size,
+            intermediate_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=x_kernel,
+            x_kernel=z_kernel,
+            upscale_type=upscale_type,
+            act_fun=act_fun,
+            last_bias=last_bias,
+            residual=residual,
+            y_pixels=x_pixels,
+            x_pixels=z_pixels,
+        )
+        self.generator_z: Generator2D = Generator2D(
+            input_size,
+            xy_im_size,
+            intermediate_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=x_kernel,
+            x_kernel=y_kernel,
+            upscale_type=upscale_type,
+            act_fun=act_fun,
+            last_bias=last_bias,
+            residual=residual,
+            y_pixels=x_pixels,
+            x_pixels=y_pixels,
         )
 
         reconstruction_layers: list[nn.Module] = [
@@ -561,6 +560,9 @@ class Generator3DSpectral(nn.Module):
         residual: bool = False,
         act_fun: str = "ReLU",
         last_bias: bool = False,
+        x_pixels: Optional[int] = None,
+        y_pixels: Optional[int] = None,
+        z_pixels: Optional[int] = None,
         **_,
     ) -> None:
         """
@@ -571,12 +573,11 @@ class Generator3DSpectral(nn.Module):
         self.first_layer: nn.Module = first_layer
         self.last_layer: nn.Module = last_layer
 
-        n_layers = np.log2(im_size) - 1
-        if np.floor(n_layers) != n_layers:
-            print(f"warning: output_size ({im_size}) is not a power of 2")
-        n_layers = int(np.floor(n_layers))
-        out_features = np.minimum(min_features * 2**n_layers, max_features)
-        layer_size = (x_kernel, y_kernel, z_kernel)
+        kernels = (x_kernel, y_kernel, z_kernel)
+        schedule = resolve_kernel_schedule(kernels, im_size, (x_pixels, y_pixels, z_pixels))
+        n_stages = schedule.n_stages
+        features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
+        out_features = features[0]
 
         # Build first layers
         layers: list[nn.Module] = [self.first_layer]
@@ -601,8 +602,8 @@ class Generator3DSpectral(nn.Module):
         if upscale_type == "transpose":
             upscale_kernel_size = 4
 
-        layer_defs = _build_middle_layer_schedule(im_size, layer_size, out_features, min_features)
-        for in_features, out_features, min_axis in zip(*layer_defs):
+        min_axes = [min(kernels) * 2**stage for stage in range(n_stages - 1)]
+        for in_features, out_features, min_axis in zip(features[:-1], features[1:], min_axes, strict=True):
             if min_axis >= 32:
                 # Limit the number of modes for small images
                 axis_modes = min(min_axis // 16, n_modes)
@@ -635,7 +636,7 @@ class Generator3DSpectral(nn.Module):
         # Build the final layers
         layers.append(
             UpscaleBlock3DSpectral(
-                min_features,
+                features[-1],
                 num_channels,
                 num_modes=(n_modes, n_modes, n_modes),
                 upscale_factor=2,
@@ -671,6 +672,9 @@ class Generator3DVoxel(nn.Module):
         residual: bool = False,
         act_fun: str = "ReLU",
         last_bias: bool = False,
+        x_pixels: Optional[int] = None,
+        y_pixels: Optional[int] = None,
+        z_pixels: Optional[int] = None,
         **_,
     ) -> None:
         """
@@ -681,12 +685,11 @@ class Generator3DVoxel(nn.Module):
         self.first_layer: nn.Module = first_layer
         self.last_layer: nn.Module = last_layer
 
-        n_layers = np.log2(im_size) - 1
-        if np.floor(n_layers) != n_layers:
-            print(f"warning: output_size ({im_size}) is not a power of 2")
-        n_layers = int(np.floor(n_layers))
-        out_features = np.minimum(min_features * 2**n_layers, max_features)
-        layer_size = (x_kernel, y_kernel, z_kernel)
+        kernels = (x_kernel, y_kernel, z_kernel)
+        schedule = resolve_kernel_schedule(kernels, im_size, (x_pixels, y_pixels, z_pixels))
+        n_stages = schedule.n_stages
+        features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
+        out_features = features[0]
 
         # Build first layers
         layers: list[nn.Module] = [self.first_layer]
@@ -714,8 +717,7 @@ class Generator3DVoxel(nn.Module):
         if upscale_type == "transpose":
             upscale_kernel_size = 4
 
-        layer_defs = _build_middle_layer_schedule(im_size, layer_size, out_features, min_features)
-        for in_features, out_features, _ in zip(*layer_defs):
+        for in_features, out_features in zip(features[:-1], features[1:], strict=True):
             layers.append(
                 UpscaleBlock3D(
                     in_features,
@@ -733,7 +735,7 @@ class Generator3DVoxel(nn.Module):
         # Build the final layers
         layers.append(
             UpscaleBlock3D(
-                min_features,
+                features[-1],
                 num_channels,
                 kernel_size=upscale_kernel_size,
                 upscale_factor=2,
@@ -1118,17 +1120,8 @@ class GenResizeResNet(nn.Module):
         **_,
     ) -> None:
         super().__init__()
-        max_kernel = max(y_kernel, x_kernel)
-        n_stages = int(round(np.log2(im_size / max_kernel)))
-        if n_stages < 1 or max_kernel * 2**n_stages != im_size:
-            raise ValueError(f"im_size ({im_size}) must be max(y_kernel, x_kernel) ({max_kernel}) times a power of 2")
-        output_shape = (y_kernel * 2**n_stages, x_kernel * 2**n_stages)
-        field_shape = (y_pixels or output_shape[0], x_pixels or output_shape[1])
-        if output_shape != field_shape:
-            raise ValueError(
-                f"y_kernel, x_kernel ({y_kernel}, {x_kernel}) give a {output_shape[0]} x {output_shape[1]} output,"
-                f" but the fields are {field_shape[0]} x {field_shape[1]}: the kernels need the fields' aspect ratio"
-            )
+        schedule = resolve_kernel_schedule((y_kernel, x_kernel), im_size, (y_pixels, x_pixels))
+        n_stages = schedule.n_stages
         n_blocks = [blocks] * n_stages if isinstance(blocks, int) else list(blocks)
         if len(n_blocks) != n_stages:
             raise ValueError(f"blocks needs one entry per stage ({n_stages}), got {len(n_blocks)}")
@@ -1323,6 +1316,7 @@ def build_generator(
     coord_channels: bool = True,
     y_pixels: Optional[int] = None,
     x_pixels: Optional[int] = None,
+    z_pixels: Optional[int] = None,
 ) -> nn.Module:
 
     if generator_type == "legacy":
@@ -1357,6 +1351,8 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            y_pixels=y_pixels,
+            x_pixels=x_pixels,
         )
 
     elif generator_type == "2D-resize-resnet":
@@ -1397,6 +1393,9 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            x_pixels=x_pixels,
+            y_pixels=y_pixels,
+            z_pixels=z_pixels,
         )
 
     elif generator_type == "3D-spectral":
@@ -1435,5 +1434,8 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            x_pixels=x_pixels,
+            y_pixels=y_pixels,
+            z_pixels=z_pixels,
         )
     raise Exception(f"Unrecognized generator type: {generator_type}")

@@ -210,6 +210,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of z pixels in the first representation of the model.",
     )
     parser.add_argument(
+        "--autoselect-kernel",
+        action="store_true",
+        help="Automatically select an appropriate kernel size.",
+    )
+    parser.add_argument(
         "--upscale-type",
         type=str,
         default="transpose",

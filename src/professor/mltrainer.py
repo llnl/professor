@@ -25,6 +25,7 @@ from professor.utils import (
     sobolev_loss,
 )
 from professor.layers import AlphaLinear, ScaledAlphaLinear, InputScaling
+from professor.kernel_selection import autoselect_kernel
 from professor.torch_models import build_generator
 from professor.vela.config import build_template_config, update_config_checkpoint
 from torch.distributed.optim import ZeroRedundancyOptimizer
@@ -579,6 +580,21 @@ def main(args: argparse.Namespace) -> None:
     res_blocks = [int(b) for b in str(args.res_blocks).split(",")]
     coord_channels = not args.no_coord_channels
 
+    # Check kernel size
+    x_kernel = args.x_kernel
+    y_kernel = args.y_kernel
+    z_kernel = args.z_kernel
+    if args.autoselect_kernel:
+        target_size = [n_pixels_x, n_pixels_y]
+        if n_dims == 3:
+            target_size.append(n_pixels_z)
+
+        selected_kernel = autoselect_kernel(target_size)
+        x_kernel = selected_kernel[0]
+        y_kernel = selected_kernel[1]
+        if n_dims == 3:
+            z_kernel = selected_kernel[2]
+
     # Select generator strategy
     # Note: last_bias is not wired into the user argument parser
     model = build_generator(
@@ -591,9 +607,9 @@ def main(args: argparse.Namespace) -> None:
         min_features=args.min_feature,
         first_layer=firstLayer,
         last_layer=finalLayer,
-        x_kernel=args.x_kernel,
-        y_kernel=args.y_kernel,
-        z_kernel=args.z_kernel,
+        x_kernel=x_kernel,
+        y_kernel=y_kernel,
+        z_kernel=z_kernel,
         act_fun=args.act_fun,
         upscale_type=args.upscale_type,
         residual=args.residual,
@@ -602,6 +618,7 @@ def main(args: argparse.Namespace) -> None:
         coord_channels=coord_channels,
         y_pixels=n_pixels_y,
         x_pixels=n_pixels_x,
+        z_pixels=n_pixels_z,
     )
 
     if rank == 0:
@@ -778,9 +795,9 @@ def main(args: argparse.Namespace) -> None:
             z_pixels=n_pixels_z,
             min_features=args.min_feature,
             max_features=args.max_feature,
-            x_kernel=args.x_kernel,
-            y_kernel=args.y_kernel,
-            z_kernel=args.z_kernel,
+            x_kernel=x_kernel,
+            y_kernel=y_kernel,
+            z_kernel=z_kernel,
             input_parameters=model_params,
             fields=keys,
             generator_type=args.generator_type,
