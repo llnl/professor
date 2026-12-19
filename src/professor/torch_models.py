@@ -8,8 +8,9 @@ import torch
 import torch.nn as nn
 import numpy as np
 from torchlayers.upsample import ConvPixelShuffle  # type: ignore[import-untyped]
-from typing import cast, Dict, Iterable, Optional, Sequence, Union
+from typing import cast, Dict, Optional, Sequence, Union
 from professor.layers import AddCoords, ResBlock, UpscaleBlock2D, UpscaleBlock3D, UpscaleBlock3DSpectral
+from professor.kernel_selection import resolve_kernel_schedule
 
 
 class RB(nn.Module):
@@ -27,26 +28,6 @@ def weights_init(m: nn.Module) -> None:
     elif classname.find("BatchNorm") != -1:
         nn.init.normal_(cast(torch.Tensor, m.weight.data), 1.0, 0.02)
         nn.init.constant_(cast(torch.Tensor, m.bias.data), 0)
-
-
-def _build_middle_layer_schedule(
-    im_size: int, input_size: Iterable[int], input_features: int, min_features: int
-) -> tuple[list[int], list[int], list[int]]:
-    """
-    Helper function to build input features, output features, and current size for
-    the middle layers of a network
-    """
-    min_axis = min(input_size)
-    n_layers = int(np.ceil(np.log2(im_size // (2 * min_axis))))
-
-    f_back = [min(input_features, min_features * 2**ii) for ii in range(n_layers + 1)]
-    f_back[-1] = input_features
-    f_forward = f_back[::-1]
-    layer_input_features = f_forward[:-1]
-    layer_output_features = f_forward[1:]
-    layer_min_axis = [min_axis * 2**ii for ii in range(n_layers)]
-
-    return layer_input_features, layer_output_features, layer_min_axis
 
 
 def build_activation(activation_name: str) -> nn.Module:
@@ -270,37 +251,8 @@ class Generator2D(nn.Module):
 
         # Validate the requested kernel size before constructing the model
         first_kernel = (y_kernel, x_kernel)
-        max_kernel = max(first_kernel)
-        if any(kernel <= 0 for kernel in first_kernel):
-            raise ValueError(f"y_kernel and x_kernel must be positive, got {first_kernel}")
-        if im_size <= 0:
-            raise ValueError(f"im_size must be positive, got {im_size}")
-
-        if im_size % max_kernel != 0:
-            raise ValueError(f"im_size ({im_size}) must be divisible by max(y_kernel, x_kernel) ({max_kernel})")
-
-        scale_factor = im_size // max_kernel
-        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be max(y_kernel, x_kernel) ({max_kernel}) times "
-                "a power of 2 with at least one upscaling stage"
-            )
-
-        n_stages = scale_factor.bit_length() - 1
-        output_shape = (y_kernel * scale_factor, x_kernel * scale_factor)
-        field_y = output_shape[0]
-        field_x = output_shape[1]
-        if y_pixels is not None:
-            field_y = y_pixels
-        if x_pixels is not None:
-            field_x = x_pixels
-        field_shape = (field_y, field_x)
-        if output_shape != field_shape:
-            raise ValueError(
-                f"y_kernel, x_kernel ({y_kernel}, {x_kernel}) give a "
-                f"{output_shape[0]} x {output_shape[1]} output, but the fields are "
-                f"{field_shape[0]} x {field_shape[1]}: the kernels need the fields' aspect ratio"
-            )
+        schedule = resolve_kernel_schedule(first_kernel, im_size, (y_pixels, x_pixels))
+        n_stages = schedule.n_stages
 
         features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
         l1_out_features = features[0]
@@ -489,41 +441,8 @@ class Generator3DTriplane(nn.Module):
             intermediate_channels = num_channels
 
         kernels = (x_kernel, y_kernel, z_kernel)
-        if any(kernel <= 0 for kernel in kernels):
-            raise ValueError(f"x_kernel, y_kernel, and z_kernel must be positive, got {kernels}")
-        if im_size <= 0:
-            raise ValueError(f"im_size must be positive, got {im_size}")
-
-        max_kernel = max(kernels)
-        if im_size % max_kernel != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be divisible by max(x_kernel, y_kernel, z_kernel) ({max_kernel})"
-            )
-
-        scale_factor = im_size // max_kernel
-        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be max(x_kernel, y_kernel, z_kernel) ({max_kernel}) times "
-                "a power of 2 with at least one upscaling stage"
-            )
-
-        output_shape = tuple(kernel * scale_factor for kernel in kernels)
-        field_x = output_shape[0]
-        field_y = output_shape[1]
-        field_z = output_shape[2]
-        if x_pixels is not None:
-            field_x = x_pixels
-        if y_pixels is not None:
-            field_y = y_pixels
-        if z_pixels is not None:
-            field_z = z_pixels
-        field_shape = (field_x, field_y, field_z)
-        if output_shape != field_shape:
-            raise ValueError(
-                f"x_kernel, y_kernel, z_kernel ({x_kernel}, {y_kernel}, {z_kernel}) give a "
-                f"{output_shape[0]} x {output_shape[1]} x {output_shape[2]} output, but the fields are "
-                f"{field_shape[0]} x {field_shape[1]} x {field_shape[2]}: the kernels need the fields' aspect ratio"
-            )
+        schedule = resolve_kernel_schedule(kernels, im_size, (x_pixels, y_pixels, z_pixels))
+        scale_factor = schedule.scale_factor
 
         xz_im_size = max(x_kernel, z_kernel) * scale_factor
         yz_im_size = max(y_kernel, z_kernel) * scale_factor
@@ -655,43 +574,8 @@ class Generator3DSpectral(nn.Module):
         self.last_layer: nn.Module = last_layer
 
         kernels = (x_kernel, y_kernel, z_kernel)
-        if any(kernel <= 0 for kernel in kernels):
-            raise ValueError(f"x_kernel, y_kernel, and z_kernel must be positive, got {kernels}")
-        if im_size <= 0:
-            raise ValueError(f"im_size must be positive, got {im_size}")
-
-        max_kernel = max(kernels)
-        if im_size % max_kernel != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be divisible by max(x_kernel, y_kernel, z_kernel) ({max_kernel})"
-            )
-
-        scale_factor = im_size // max_kernel
-        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be max(x_kernel, y_kernel, z_kernel) ({max_kernel}) times "
-                "a power of 2 with at least one upscaling stage"
-            )
-
-        n_stages = scale_factor.bit_length() - 1
-        output_shape = tuple(kernel * scale_factor for kernel in kernels)
-        field_x = output_shape[0]
-        field_y = output_shape[1]
-        field_z = output_shape[2]
-        if x_pixels is not None:
-            field_x = x_pixels
-        if y_pixels is not None:
-            field_y = y_pixels
-        if z_pixels is not None:
-            field_z = z_pixels
-        field_shape = (field_x, field_y, field_z)
-        if output_shape != field_shape:
-            raise ValueError(
-                f"x_kernel, y_kernel, z_kernel ({x_kernel}, {y_kernel}, {z_kernel}) give a "
-                f"{output_shape[0]} x {output_shape[1]} x {output_shape[2]} output, but the fields are "
-                f"{field_shape[0]} x {field_shape[1]} x {field_shape[2]}: the kernels need the fields' aspect ratio"
-            )
-
+        schedule = resolve_kernel_schedule(kernels, im_size, (x_pixels, y_pixels, z_pixels))
+        n_stages = schedule.n_stages
         features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
         out_features = features[0]
 
@@ -802,43 +686,8 @@ class Generator3DVoxel(nn.Module):
         self.last_layer: nn.Module = last_layer
 
         kernels = (x_kernel, y_kernel, z_kernel)
-        if any(kernel <= 0 for kernel in kernels):
-            raise ValueError(f"x_kernel, y_kernel, and z_kernel must be positive, got {kernels}")
-        if im_size <= 0:
-            raise ValueError(f"im_size must be positive, got {im_size}")
-
-        max_kernel = max(kernels)
-        if im_size % max_kernel != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be divisible by max(x_kernel, y_kernel, z_kernel) ({max_kernel})"
-            )
-
-        scale_factor = im_size // max_kernel
-        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
-            raise ValueError(
-                f"im_size ({im_size}) must be max(x_kernel, y_kernel, z_kernel) ({max_kernel}) times "
-                "a power of 2 with at least one upscaling stage"
-            )
-
-        n_stages = scale_factor.bit_length() - 1
-        output_shape = tuple(kernel * scale_factor for kernel in kernels)
-        field_x = output_shape[0]
-        field_y = output_shape[1]
-        field_z = output_shape[2]
-        if x_pixels is not None:
-            field_x = x_pixels
-        if y_pixels is not None:
-            field_y = y_pixels
-        if z_pixels is not None:
-            field_z = z_pixels
-        field_shape = (field_x, field_y, field_z)
-        if output_shape != field_shape:
-            raise ValueError(
-                f"x_kernel, y_kernel, z_kernel ({x_kernel}, {y_kernel}, {z_kernel}) give a "
-                f"{output_shape[0]} x {output_shape[1]} x {output_shape[2]} output, but the fields are "
-                f"{field_shape[0]} x {field_shape[1]} x {field_shape[2]}: the kernels need the fields' aspect ratio"
-            )
-
+        schedule = resolve_kernel_schedule(kernels, im_size, (x_pixels, y_pixels, z_pixels))
+        n_stages = schedule.n_stages
         features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
         out_features = features[0]
 
@@ -1271,17 +1120,8 @@ class GenResizeResNet(nn.Module):
         **_,
     ) -> None:
         super().__init__()
-        max_kernel = max(y_kernel, x_kernel)
-        n_stages = int(round(np.log2(im_size / max_kernel)))
-        if n_stages < 1 or max_kernel * 2**n_stages != im_size:
-            raise ValueError(f"im_size ({im_size}) must be max(y_kernel, x_kernel) ({max_kernel}) times a power of 2")
-        output_shape = (y_kernel * 2**n_stages, x_kernel * 2**n_stages)
-        field_shape = (y_pixels or output_shape[0], x_pixels or output_shape[1])
-        if output_shape != field_shape:
-            raise ValueError(
-                f"y_kernel, x_kernel ({y_kernel}, {x_kernel}) give a {output_shape[0]} x {output_shape[1]} output,"
-                f" but the fields are {field_shape[0]} x {field_shape[1]}: the kernels need the fields' aspect ratio"
-            )
+        schedule = resolve_kernel_schedule((y_kernel, x_kernel), im_size, (y_pixels, x_pixels))
+        n_stages = schedule.n_stages
         n_blocks = [blocks] * n_stages if isinstance(blocks, int) else list(blocks)
         if len(n_blocks) != n_stages:
             raise ValueError(f"blocks needs one entry per stage ({n_stages}), got {len(n_blocks)}")
