@@ -262,17 +262,48 @@ class Generator2D(nn.Module):
         upscale_type: str = "nearest",
         residual: bool = False,
         last_bias: bool = False,
+        y_pixels: Optional[int] = None,
+        x_pixels: Optional[int] = None,
         **_,
     ) -> None:
         super().__init__()
 
-        # Choose starting size
-        n_layers = np.log2(im_size) - 1
-        if np.floor(n_layers) != n_layers:
-            print(f"warning: output_size ({im_size}) is not a power of 2")
-        n_layers = int(np.floor(n_layers))
-        l1_out_features = np.minimum(min_features * 2**n_layers, max_features)
+        # Validate the requested kernel size before constructing the model
         first_kernel = (y_kernel, x_kernel)
+        max_kernel = max(first_kernel)
+        if any(kernel <= 0 for kernel in first_kernel):
+            raise ValueError(f"y_kernel and x_kernel must be positive, got {first_kernel}")
+        if im_size <= 0:
+            raise ValueError(f"im_size must be positive, got {im_size}")
+
+        if im_size % max_kernel != 0:
+            raise ValueError(f"im_size ({im_size}) must be divisible by max(y_kernel, x_kernel) ({max_kernel})")
+
+        scale_factor = im_size // max_kernel
+        if scale_factor < 2 or (scale_factor & (scale_factor - 1)) != 0:
+            raise ValueError(
+                f"im_size ({im_size}) must be max(y_kernel, x_kernel) ({max_kernel}) times "
+                "a power of 2 with at least one upscaling stage"
+            )
+
+        n_stages = scale_factor.bit_length() - 1
+        output_shape = (y_kernel * scale_factor, x_kernel * scale_factor)
+        field_y = output_shape[0]
+        field_x = output_shape[1]
+        if y_pixels is not None:
+            field_y = y_pixels
+        if x_pixels is not None:
+            field_x = x_pixels
+        field_shape = (field_y, field_x)
+        if output_shape != field_shape:
+            raise ValueError(
+                f"y_kernel, x_kernel ({y_kernel}, {x_kernel}) give a "
+                f"{output_shape[0]} x {output_shape[1]} output, but the fields are "
+                f"{field_shape[0]} x {field_shape[1]}: the kernels need the fields' aspect ratio"
+            )
+
+        features = [int(min(min_features * 2 ** (n_stages - 1 - stage), max_features)) for stage in range(n_stages)]
+        l1_out_features = features[0]
 
         # Build the first layers
         layers: list[nn.Module] = [first_layer]
@@ -289,8 +320,7 @@ class Generator2D(nn.Module):
         if upscale_type == "transpose":
             upscale_kernel_size = 4
 
-        layer_defs = _build_middle_layer_schedule(im_size, first_kernel, l1_out_features, min_features)
-        for in_features, out_features, _ in zip(*layer_defs):
+        for in_features, out_features in zip(features[:-1], features[1:], strict=True):
             layers.append(
                 UpscaleBlock2D(
                     in_features,
@@ -306,7 +336,7 @@ class Generator2D(nn.Module):
 
         layers.append(
             UpscaleBlock2D(
-                min_features,
+                features[-1],
                 num_channels,
                 kernel_size=upscale_kernel_size,
                 bias=last_bias,
@@ -1357,6 +1387,8 @@ def build_generator(
             upscale_type=upscale_type,
             residual=residual,
             last_bias=last_bias,
+            y_pixels=y_pixels,
+            x_pixels=x_pixels,
         )
 
     elif generator_type == "2D-resize-resnet":
