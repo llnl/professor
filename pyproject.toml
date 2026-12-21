@@ -12,7 +12,7 @@ description = "Professor - A Machine Learning Visualization Library"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "torch>=1.12.1",
+    "torch>=1.12.1,<2.16",
     "torchvision",
     "torchinfo>=1.8.0",
     "omegaconf>=2.3.0",
