@@ -68,10 +68,18 @@ def resolve_kernel_schedule(
     if target_size is not None:
         for output_axis, target_axis in zip(output_size, target_size, strict=True):
             if target_axis is not None and output_axis != target_axis:
-                raise ValueError(
+                shape_mismatch = ""
+                if all(size is not None for size in target_size):
+                    output_description = " x ".join(str(size) for size in output_size)
+                    target_description = " x ".join(str(size) for size in target_size)
+                    shape_mismatch = (
+                        f"{output_description} output, but the fields are {target_description}; "
+                    )
+                details = (
                     f"seed_size {seed_size} with im_size {im_size} produces {output_size}, "
                     f"which does not match target_size {target_size}"
                 )
+                raise ValueError(shape_mismatch + details)
 
     return KernelSchedule(
         scale_factor=scale_factor,
