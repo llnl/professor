@@ -635,7 +635,7 @@ class Generator3DSpectral(nn.Module):
         # Build the final layers
         layers.append(
             UpscaleBlock3DSpectral(
-                min_features,
+                out_features,
                 num_channels,
                 num_modes=(n_modes, n_modes, n_modes),
                 upscale_factor=2,
@@ -1400,24 +1400,23 @@ def build_generator(
         )
 
     elif generator_type == "3D-spectral":
-        raise NotImplementedError("3D spectral generators are under construction")
-        # return Generator3DSpectral(
-        #     input_size,
-        #     im_size,
-        #     num_channels,
-        #     min_features=min_features,
-        #     max_features=max_features,
-        #     first_layer=first_layer,
-        #     last_layer=last_layer,
-        #     use_batch_norm=use_batch_norm,
-        #     y_kernel=y_kernel,
-        #     x_kernel=x_kernel,
-        #     z_kernel=z_kernel,
-        #     act_fun=act_fun,
-        #     upscale_type=upscale_type,
-        #     residual=residual,
-        #     last_bias=last_bias,
-        # )
+        return Generator3DSpectral(
+            input_size,
+            im_size,
+            num_channels,
+            min_features=min_features,
+            max_features=max_features,
+            first_layer=first_layer,
+            last_layer=last_layer,
+            use_batch_norm=use_batch_norm,
+            y_kernel=y_kernel,
+            x_kernel=x_kernel,
+            z_kernel=z_kernel,
+            act_fun=act_fun,
+            upscale_type=upscale_type,
+            residual=residual,
+            last_bias=last_bias,
+        )
     elif generator_type == "3D-voxel":
         return Generator3DVoxel(
             input_size,

@@ -137,27 +137,13 @@ The filelist is located in the same directory as the h5 files in this example.
 
 Note that `...` is shorthand notation for the pattern continuing. Don't put `...` in your filelist.
 
-## Distributed Data Parallel
+## Distributed training
 
-These models train using a Distributed Data Parallel (DDP) paradigm. The advantages of this paradigm is it can
+`prof-trainer` uses PyTorch Fully Sharded Data Parallel (FSDP2) with one MPI rank per GPU. Each rank reads its own mini-batch from disk. FSDP2 gathers weights for computation, reduces gradients across ranks, and lets Adam update the local parameter shards. With `--batch_multiplier`, gradient synchronization takes place on the last mini-batch of each accumulation group.
 
-1.  take advantage of multiple nodes
-2.  uses all GPUs on the node
-3.  datasets can be larger than total volatile memory RAM/VRAM 
+The trainer requires PyTorch 2.7 or later. On Tuolumne, launch four MPI ranks per full compute node, one per MI300A. ROCm uses PyTorch's `cuda` device and `nccl` backend names.
 
-![Example image of DDP with pchip dataset](assets/pchip_data.png)
-
-The simplest model of DDP is that you split your dataset across multiple nodes. Each GPU receives:
-
--   a copy of the model
--   a copy of the optimizer
--   a unique mini-batch fraction of the data
-
-then on every step, each GPU performs an update on the model using the optimizer as if it was a single gpu job. This is immediately followed by GPU-GPU communication which is used to sync the model and optimizer states across all GPUs! Your dataset primarily lives out-of-memory on the disk, and data is continuously streamed from the disk to memory as needed.
-
-An epoch occurs when the DDP training has stepped over each data point (e.g. **image array**) exactly once. The dataset is then re-shuffled, and different data points will head to different GPUs/nodes in the subsequent epoch. Thus if you have 100 epochs, that means your entire dataset is loaded from disk 100 times! This is very read intensive unlike many other HPC workflows.
-
-This DDP training is a weak scaling process. If you have 10x more data, then you can train the same model in the same time by using 10x more nodes. 
+Rank zero writes a full model and Adam state in each `.pt` checkpoint. The checkpoint can be opened for inference or resumed with a different number of ranks. Existing consolidated ZeRO checkpoints can also be resumed.
 
 ## prof-trainer
 
@@ -185,7 +171,7 @@ Here is a description of each command line argument
 -   `lr_min` (optional) The final learning rate of the cosine schedule, as a fraction of `lr`. Default is 0.01.
 -   `clip_grad` (optional) Clip the global norm of the gradients to this value before each optimizer step. Default is 0, no clipping. The Rivus Rayleigh-Taylor study trained with `--lr 3e-4 --no_lr_scaling --lr_schedule cosine --warmup_steps 500 --lr_min 0.01 --clip_grad 1`. The checkpoints save the schedule and its settings, so a restart continues it without `--lr_schedule`, `--warmup_steps` and `--lr_min`; giving one of them again with a different value is an error. The number of steps of the schedule follows `num_epochs`: a restart with a different `num_epochs` decays from the learning rate at the restart to `lr_min` times `lr` at the new last step. The `Learning-Rate` in TensorBoard is that of the last optimizer step of each epoch.
 -   `num_epochs` The total number of training epochs. One epoch is one iteration through the entire dataset.
--   `seed` The pseudorandom seed. This does not do much right now as two exact training script will return different ML Models because this does not control the random weight initialization in the ML model.
+-   `seed` Sets the initial generator weights on all ranks and seeds the per-rank NumPy generators.
 -   `n_checkpoint` The frequency of epochs to checkpoint the model weights to disk.
 -   `loss_target` The pointwise term of the training loss. Either 'l1' for mean absolute error, or 'l2' for mean squared error are acceptable. Default is 'l1'.
 -   `grad_weight` (optional) Weight of a loss term on the differences of the error between neighbouring pixels, which penalizes speckle and misplaced edges but not smooth error. Default is 0, which switches it off.
@@ -202,7 +188,7 @@ Here is a description of each command line argument
 -   `dataset_file` The plaintext filelist of all of the hdf5 files. This should be located in the `datset_path`.
 -   `y_kernel` The number of y pixels in the first representation of the neural network. This value dictates how many deconvolutional layers are in the neural network, as each subsequent layer doubles the previous layer's number of y pixels. A smaller value typically results in more ML parameters. Usually use values between 2 and 4.
 -   `x_kernel` The number of x pixels in the first representation of the neural network. This value dictates how many deconvolutional layers are in the neural network, as each subsequent layer doubles the previous layer's number of x pixels. A smaller value typically results in more ML parameters. Usually use values between 2 and 4.
--   `generator-type` (optional) The generator architecture: `legacy` (default), `2D`, `2D-resize-resnet`, `3D-triplane` or `3D-voxel`. `2D-resize-resnet` upsamples by nearest-neighbour resizing followed by a 3x3 convolution, which avoids the checkerboard of strided transposed convolutions, adds residual blocks after each stage and appends normalized (y, x) coordinate channels to each stage input. The seed is `y_kernel` x `x_kernel`, and the fields must be that seed times a power of 2, so the kernels need the fields' aspect ratio (e.g. 3 and 1 for 768 x 256). On the Rivus Rayleigh-Taylor ensemble it lowered the density error from 3.73% (`legacy`) to 1.58% at the same size, both without batch normalization and with `act-fun SiLU`.
+-   `generator-type` (optional) The generator architecture: `legacy` (default), `2D`, `2D-resize-resnet`, `3D-triplane`, `3D-voxel` or `3D-spectral`. The spectral generator uses complex Fourier weights alongside real parameters and requires the `neuraloperator` package (`pip install "professor[trainer,spectral]"`). `2D-resize-resnet` upsamples by nearest-neighbour resizing followed by a 3x3 convolution, which avoids the checkerboard of strided transposed convolutions, adds residual blocks after each stage and appends normalized (y, x) coordinate channels to each stage input. The seed is `y_kernel` x `x_kernel`, and the fields must be that seed times a power of 2, so the kernels need the fields' aspect ratio (e.g. 3 and 1 for 768 x 256). On the Rivus Rayleigh-Taylor ensemble it lowered the density error from 3.73% (`legacy`) to 1.58% at the same size, both without batch normalization and with `act-fun SiLU`.
 -   `res-blocks` (optional) `2D-resize-resnet`: residual blocks per stage, one count for all stages or a comma separated count per stage, coarse to fine (e.g. `0,0,0,0,1,1,2,2` for a 768 x 256 field with `y_kernel` 3, `x_kernel` 1). Default is 1.
 -   `no-coord-channels` (optional) `2D-resize-resnet`: leave out the coordinate channels.
 -   `no-batch-norm` (optional) Build the generator without batch normalization. Batch statistics couple the samples of a batch, so without them the model does not depend on the per-GPU batch size.

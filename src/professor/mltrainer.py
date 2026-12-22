@@ -2,38 +2,41 @@
 # contributors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import os
-import multiprocessing
 import argparse
-import socket
 import contextlib
-import numpy as np
-from numpy.typing import NDArray
+import multiprocessing
+import os
+import socket
+from time import sleep, time
+from typing import Any, Tuple, cast
+
 import h5py
+import numpy as np
 import torch
 import torch.nn as nn
-from torch.profiler import profile, record_function, ProfilerActivity
+from numpy.typing import NDArray
+from torch.distributed.device_mesh import init_device_mesh
+from torch.profiler import ProfilerActivity, profile, record_function
+from torch.utils.data import DataLoader, Dataset
+from torch.utils.data.distributed import DistributedSampler
+from torch.utils.tensorboard import SummaryWriter
+from torchinfo import summary
+
 import professor
+from professor._trainer_fsdp import GeneratorWeights, checkpoint_states, load_adam_state
+from professor.layers import AlphaLinear, InputScaling, ScaledAlphaLinear
+from professor.torch_models import build_generator
 from professor.utils import (
+    LRScheduleSettings,
     consolidated_loss,
     field_loss,
     forward_jacobian_vector_product,
     last_checkpoint,
-    LRScheduleSettings,
     lr_schedule_settings,
     scaling_statistics,
     sobolev_loss,
 )
-from professor.layers import AlphaLinear, ScaledAlphaLinear, InputScaling
-from professor.torch_models import build_generator
 from professor.vela.config import build_template_config, update_config_checkpoint
-from torch.distributed.optim import ZeroRedundancyOptimizer
-from torch.utils.data import Dataset, DataLoader
-from torch.utils.data.distributed import DistributedSampler
-from torch.utils.tensorboard import SummaryWriter
-from time import time, sleep
-from torchinfo import summary
-from typing import cast, Tuple, Any
 
 
 class CompleteDataset(Dataset[Any]):
@@ -581,46 +584,57 @@ def main(args: argparse.Namespace) -> None:
 
     # Select generator strategy
     # Note: last_bias is not wired into the user argument parser
-    model = build_generator(
-        args.generator_type,
-        input_size=n_input,
-        im_size=n_pixels,
-        num_channels=n_models,
-        intermediate_channels=args.intermediate_channels,
-        max_features=args.max_feature,
-        min_features=args.min_feature,
-        first_layer=firstLayer,
-        last_layer=finalLayer,
-        x_kernel=args.x_kernel,
-        y_kernel=args.y_kernel,
-        z_kernel=args.z_kernel,
-        act_fun=args.act_fun,
-        upscale_type=args.upscale_type,
-        residual=args.residual,
-        use_batch_norm=use_batch_norm,
-        res_blocks=res_blocks[0] if len(res_blocks) == 1 else res_blocks,
-        coord_channels=coord_channels,
-        y_pixels=n_pixels_y,
-        x_pixels=n_pixels_x,
-    )
+    # FSDP2 takes each rank's local slice. Initialize identical CPU weights on every rank.
+    with torch.random.fork_rng(devices=[]):
+        torch.default_generator.manual_seed(seed_number)
+        model = build_generator(
+            args.generator_type,
+            input_size=n_input,
+            im_size=n_pixels,
+            num_channels=n_models,
+            intermediate_channels=args.intermediate_channels,
+            max_features=args.max_feature,
+            min_features=args.min_feature,
+            first_layer=firstLayer,
+            last_layer=finalLayer,
+            x_kernel=args.x_kernel,
+            y_kernel=args.y_kernel,
+            z_kernel=args.z_kernel,
+            act_fun=args.act_fun,
+            upscale_type=args.upscale_type,
+            residual=args.residual,
+            use_batch_norm=use_batch_norm,
+            res_blocks=res_blocks[0] if len(res_blocks) == 1 else res_blocks,
+            coord_channels=coord_channels,
+            y_pixels=n_pixels_y,
+            x_pixels=n_pixels_x,
+        )
 
     if rank == 0:
-        model_stats = summary(model, input_size=(batch_size, n_input, 1, 1), depth=7, device="cpu")
+        model_stats = summary(model, input_size=(batch_size, n_input, 1, 1), depth=7, device="cpu", mode="eval")
         with open(f"{output_dir}/model.info", "wb") as f:
             f.write(str(model_stats).encode("utf-8"))
 
-    # broadcast parameters & optimizer state from root rank
-    model.to(device)  # move to GPU
-    memory_format = torch.channels_last if n_dims == 2 else torch.channels_last_3d
-    if _prof_chlast:
-        model = model.to(memory_format=memory_format)
-
+    checkpoint = {}
     if restart:
-        # remap storage from GPU 0 to local GPU
-        map_location = {"cuda:%d" % 0: "cuda:%d" % local_rank}
-        model.load_state_dict(torch.load(restart_model, map_location=map_location)["model"])
+        checkpoint = torch.load(restart_model, map_location="cpu")
+        model_state = checkpoint.pop("model")
+        # Previous compiled DDP runs stored the compiler wrapper's prefix.
+        torch.nn.modules.utils.consume_prefix_in_state_dict_if_present(model_state, "_orig_mod.")
+        model.load_state_dict(model_state)
+        del model_state
 
-    print("Checkpoint and model have been loaded!")
+    mesh = None
+    memory_format = torch.channels_last if n_dims == 2 else torch.channels_last_3d
+    if os.environ.get("PROF_PLAIN_ADAM", "0") == "1":
+        if _prof_chlast:
+            model.to(memory_format=memory_format)
+    else:
+        mesh = init_device_mesh("cuda", (size,))
+    weights = GeneratorWeights(model)
+    model = weights.distribute(mesh, sobolev=use_sobolev)
+    if args.compile:
+        model.compile()
 
     # the scaling values in use, from the checkpoint on restart
     if use_field_scaling:
@@ -643,15 +657,6 @@ def main(args: argparse.Namespace) -> None:
                     for i, (o, s) in enumerate(zip(input_offset, input_scale))
                 )
                 writer.add_text("Scaling/inputs", "| input | log | offset | scale |\n|---|---|---|---|\n" + rows)
-
-    if args.compile:
-        model = torch.compile(model)
-
-    model = nn.parallel.DistributedDataParallel(
-        model,
-        device_ids=[local_rank],
-        output_device=local_rank,
-    )
 
     print(f"found {n_train} training samples")
 
@@ -679,39 +684,13 @@ def main(args: argparse.Namespace) -> None:
         shuffle=False,
     )
 
-    # Build optimizers
-    if os.environ.get("PROF_PLAIN_ADAM", "0") == "1":
-        optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    else:
-        optimizer = ZeroRedundancyOptimizer(
-            model.parameters(),
-            optimizer_class=torch.optim.Adam,
-            lr=lr,
-        )
-
-    # Note: complex parameters must be handled in a separate step with the ZeroRedundancyOptimizer
-    #       this option needs additional testing, so defer it to a future PR
-    # real_params = [p for p in model.parameters() if p.dtype == torch.float32]
-    # complex_params = [p for p in model.parameters() if p.dtype == torch.complex64]
-    # optimizer = ZeroRedundancyOptimizer(
-    #     real_params,
-    #     optimizer_class=torch.optim.Adam,
-    #     lr=lr,
-    # )
-    # optimizer_complex = None
-    # if len(complex_params):
-    #     optimizer_complex = ZeroRedundancyOptimizer(
-    #         complex_params,
-    #         optimizer_class=torch.optim.Adam,
-    #         lr=lr,
-    #     )
+    optimizer = torch.optim.Adam(weights.adam_parameters(), lr=lr)
 
     # Learning rate schedule, stepped after each optimizer step. The checkpoints save its settings,
     # which a restart continues.
     clip_grad = args.clip_grad
     steps_per_epoch = -(-len(train_loader) // batch_multiplier)
     total_steps = num_epochs * steps_per_epoch
-    checkpoint = torch.load(restart_model) if restart else {}
     saved_schedule = checkpoint.get("lr_schedule")
     schedule_settings = lr_schedule_settings(
         total_steps,
@@ -734,9 +713,7 @@ def main(args: argparse.Namespace) -> None:
 
     if restart:
         # load optimizer state
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        # if optimizer_complex is not None:
-        #     optimizer_complex.load_state_dict(torch.load(restart_model)["optimizer_complex"])
+        load_adam_state(optimizer, checkpoint.pop("optimizer"))
         if "scheduler" in checkpoint:
             scheduler.load_state_dict(checkpoint["scheduler"])
         else:
@@ -866,8 +843,6 @@ def main(args: argparse.Namespace) -> None:
                 train_sobolev_gpu = torch.zeros((), device=device)
             with record_function("epoch_iteration"):
                 optimizer.zero_grad(set_to_none=True)
-                # if optimizer_complex is not None:
-                #     optimizer_complex.zero_grad(set_to_none=True)
 
                 for batch_idx, (data, target, *sensitivities) in enumerate(train_loader):
                     with record_function("optimizer_step"):
@@ -882,11 +857,13 @@ def main(args: argparse.Namespace) -> None:
                         data = data.to(device)
                         target = target.to(device)
                         if _prof_chlast:
-                            data = data.to(memory_format=memory_format)
+                            data = data.to(memory_format=torch.channels_last)
                             target = target.to(memory_format=memory_format)
 
                         sync_context = contextlib.nullcontext()
-                        if not should_update_weights:
+                        if mesh is not None and batch_multiplier > 1:
+                            model.set_requires_gradient_sync(should_update_weights)
+                        elif not should_update_weights:
                             sync_context = model.no_sync()
 
                         with sync_context:
@@ -904,12 +881,8 @@ def main(args: argparse.Namespace) -> None:
                             # the learning rate of this step, logged at the end of the epoch
                             step_lr = optimizer.param_groups[0]["lr"]
                             scheduler.step()
-                            # if optimizer_complex is not None:
-                            #     optimizer_complex.step()
 
                             optimizer.zero_grad(set_to_none=True)
-                            # if optimizer_complex is not None:
-                            #     optimizer_complex.zero_grad(set_to_none=True)
 
                     with record_function("other_losses"):
                         with torch.no_grad():
@@ -991,23 +964,17 @@ def main(args: argparse.Namespace) -> None:
                                 writer.add_scalar(key, history[key], epoch)
 
                 if epoch % n_checkpoint == 0 or epoch == num_epochs - 1:
-                    if hasattr(optimizer, "consolidate_state_dict"):
-                        optimizer.consolidate_state_dict()
-                    # if optimizer_complex is not None:
-                    #     optimizer_complex.consolidate_state_dict()
-
+                    model_state, optim_state = checkpoint_states(weights, optimizer)
                     if rank == 0:
                         filepath = f"{output_dir}/{epoch:04d}.pt"
                         state = {
-                            "optimizer": optimizer.state_dict(),
+                            "model": model_state,
+                            "optimizer": optim_state,
                             "scheduler": scheduler.state_dict(),
                             "lr_schedule": schedule_settings.to_checkpoint(),
                         }
-                        # if optimizer_complex is not None:
-                        #     state["optimizer_complex"] = optimizer_complex.state_dict()
-
-                        state["model"] = model.module.state_dict()
                         torch.save(state, filepath)
+                        del state
 
                         # Update the autogenerated config with the new checkpoint
                         if args.vis_config:
@@ -1019,13 +986,14 @@ def main(args: argparse.Namespace) -> None:
                             except Exception as e:
                                 print(f"[Rank{rank}] Failed to update config: {repr(e)}")
 
+                    del model_state, optim_state
+
                     # get val images and save them with tensorboard
                     val_images = []
                     for batch_idx, (data, target) in enumerate(val_loader):
                         data = data.to(device)
-                        with model.no_sync():
-                            with torch.no_grad():
-                                output = model(data).cpu()
+                        with torch.no_grad():
+                            output = model(data).cpu()
                     # print(output.shape)
                     if not isinstance(output, torch.Tensor):
                         raise Exception(f"Model returned an unexpected value: {type(output)}")

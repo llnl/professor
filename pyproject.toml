@@ -25,12 +25,14 @@ license = "Apache-2.0 WITH LLVM-exception"
 
 [project.optional-dependencies]
 trainer = [
+    "torch>=2.7",
     "h5py",
     "mpi4py",
     "scikit-learn",
     "tensorboard",
 ]
 
+spectral = ["neuraloperator>=2.0"]
 
 # Note: Some systems have issues installing qtpy6, so consider using napari[pyside,optional]
 #       instead of napari[all] (pyside has a more permissive license, better support, also leverages qt)
@@ -48,7 +50,7 @@ dash = [
     "h5py",
 ]
 all = [
-    "professor[trainer,gui,dash]",
+    "professor[trainer,spectral,gui,dash]",
 ]
 dev = [
     "professor[all]",
