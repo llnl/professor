@@ -649,7 +649,7 @@ def main(args: argparse.Namespace) -> None:
     )
 
     if rank == 0:
-        if 'fno' in args.generator_type:
+        if "fno" in args.generator_type:
             print("Skipping model summary step for fno model due to a known issue with the cpu cache")
         else:
             model_stats = summary(model, input_size=(batch_size, n_input, 1, 1), depth=7, device="cpu")

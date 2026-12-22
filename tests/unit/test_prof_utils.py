@@ -178,7 +178,6 @@ class TestConsolidatedLoss(unittest.TestCase):
 
 
 class TestFieldLoss(unittest.TestCase):
-
     torch.manual_seed(42)
     pred = torch.randn(2, 3, 64, 32)
     target = torch.randn(2, 3, 64, 32)

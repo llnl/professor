@@ -46,7 +46,7 @@ def rt_args(run_directory, vis_config, restart_model=""):
             "--keys",
             "density,velocity_x,velocity_y,pressure,energy,materials",
             "--dataset_path",
-            dataset_path('rayleigh-taylor-single'),
+            dataset_path("rayleigh-taylor-single"),
             "--dataset_type",
             "0",
             "--dataset_file",
@@ -88,7 +88,6 @@ def rt_args(run_directory, vis_config, restart_model=""):
 
 
 class TestEverything(unittest.TestCase):
-
     def test_prof_train_rt_data_scaling(self):
         """train with field and input scaling, rebuild the model from the vis config, and restart"""
         with tempfile.TemporaryDirectory() as run_directory:
@@ -104,7 +103,7 @@ class TestEverything(unittest.TestCase):
             self.assertEqual(state["first_layer.log_mask"].flatten().tolist(), [True, True, True, False])
 
             # the input scaling maps the inputs of the training samples to [-1, 1]
-            path = dataset_path('rayleigh-taylor-single')
+            path = dataset_path("rayleigh-taylor-single")
             files = np.genfromtxt(f"{path}/filelist.txt", dtype=None, encoding="UTF-8")[:101]
             inputs = []
             for i in np.unique(np.linspace(0, len(files) - 1, 50).round().astype(int)):

@@ -15,7 +15,6 @@ from tests.mltrainer_integration_paths import dataset_path
 
 
 class TestEverything(unittest.TestCase):
-
     def test_prof_train_rt_data_resize_resnet(self):
         """train the 2D-resize-resnet generator on the RT data, then rebuild it from the vis config"""
         with tempfile.TemporaryDirectory() as run_directory:
@@ -27,14 +26,14 @@ class TestEverything(unittest.TestCase):
                 num_epochs=2,
                 seed=1231,
                 n_checkpoint=1,
-                loss_target='l1',
+                loss_target="l1",
                 max_feature=32,
                 min_feature=4,
                 restart_model="",
                 keys="density,velocity_x,velocity_y,pressure,energy,materials",
-                dataset_path=dataset_path('rayleigh-taylor-single'),
+                dataset_path=dataset_path("rayleigh-taylor-single"),
                 dataset_type=0,
-                dataset_file='filelist.txt',
+                dataset_file="filelist.txt",
                 y_kernel=3,
                 x_kernel=1,
                 z_kernel=1,

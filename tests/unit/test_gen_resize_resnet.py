@@ -19,7 +19,6 @@ torch.manual_seed(1231231)
 
 
 class TestGenResizeResNet(unittest.TestCase):
-
     def test_output_shape(self):
         X = torch.rand(2, 4, 1, 1)
         for y_kernel, x_kernel, im_size in [(4, 4, 64), (2, 1, 64), (6, 2, 768), (2, 6, 96)]:

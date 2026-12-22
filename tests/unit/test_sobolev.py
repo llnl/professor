@@ -21,7 +21,6 @@ else:
 
 
 class TestForwardJacobianVectorProduct(unittest.TestCase):
-
     def test_matches_finite_differences(self):
         """a Generator's Jacobian-vector product matches a central difference; the primal is the plain output"""
         torch.manual_seed(0)
@@ -48,7 +47,6 @@ class TestForwardJacobianVectorProduct(unittest.TestCase):
 
 
 class TestSobolevLoss(unittest.TestCase):
-
     torch.manual_seed(1)
     sensitivities = torch.randn(3, 2, 2, 8, 4)
     u = torch.randn(3, 2)
@@ -90,7 +88,6 @@ class FakeComm:
 
 @unittest.skipIf(MLTRAINER_IMPORT_ERROR, f"professor.mltrainer: {MLTRAINER_IMPORT_ERROR}")
 class TestSensitivityDatasets(unittest.TestCase):
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         rng = np.random.default_rng(0)

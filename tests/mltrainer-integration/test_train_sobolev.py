@@ -45,7 +45,6 @@ def write_dataset(path: str, n_files: int = 4, n_samples: int = 16) -> None:
 
 
 class TestEverything(unittest.TestCase):
-
     def test_prof_train_sobolev(self):
         """train with the Sobolev term on a synthetic dataset with exact sensitivities"""
         with tempfile.TemporaryDirectory() as dataset, tempfile.TemporaryDirectory() as run_directory:
