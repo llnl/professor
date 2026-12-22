@@ -246,6 +246,48 @@ def _float_list(value: str) -> list[float]:
     return [float(v) for v in value.split(",")] if value else []
 
 
+def _build_optimizers(model: nn.Module, lr: float) -> dict[str, torch.optim.Optimizer]:
+    if os.environ.get("PROF_PLAIN_ADAM", "0") == "1":
+        return {"optimizer": torch.optim.Adam(model.parameters(), lr=lr)}
+
+    # ZeRO requires a uniform tensor type within each optimizer.
+    real_params = [p for p in model.parameters() if not p.is_complex()]
+    complex_params = [p for p in model.parameters() if p.is_complex()]
+    groups = {"optimizer": real_params or complex_params}
+    if real_params and complex_params:
+        groups["optimizer_complex"] = complex_params
+    return {
+        name: ZeroRedundancyOptimizer(params, optimizer_class=torch.optim.Adam, lr=lr)
+        for name, params in groups.items()
+    }
+
+
+def _build_schedulers(
+    optimizers: dict[str, torch.optim.Optimizer],
+    schedule_settings: LRScheduleSettings,
+    checkpoint: dict[str, Any],
+    restart_step: int,
+) -> list[torch.optim.lr_scheduler.LambdaLR]:
+    """Build a scheduler per optimizer and restore their shared schedule on restart."""
+
+    def lr_lambda(step: int) -> float:
+        return schedule_settings.factor(step)
+
+    schedulers = []
+    for name, optimizer in optimizers.items():
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+        if checkpoint:
+            optimizer.load_state_dict(checkpoint[name])
+            if "scheduler" in checkpoint:
+                scheduler.load_state_dict(checkpoint["scheduler"])
+            else:
+                scheduler.last_epoch = restart_step
+            for group, base_lr in zip(optimizer.param_groups, scheduler.base_lrs):
+                group["lr"] = base_lr * lr_lambda(scheduler.last_epoch)
+        schedulers.append(scheduler)
+    return schedulers
+
+
 def main(args: argparse.Namespace) -> None:
     # On some ROCm + MPI stacks (e.g. MI355X with MPICH), the HIP runtime cannot initialize
     # *after* MPI_Init (which mpi4py triggers on import) -- torch.cuda then reports no
@@ -681,32 +723,7 @@ def main(args: argparse.Namespace) -> None:
         shuffle=False,
     )
 
-    # Build optimizers
-    if os.environ.get("PROF_PLAIN_ADAM", "0") == "1":
-        optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    else:
-        optimizer = ZeroRedundancyOptimizer(
-            model.parameters(),
-            optimizer_class=torch.optim.Adam,
-            lr=lr,
-        )
-
-    # Note: complex parameters must be handled in a separate step with the ZeroRedundancyOptimizer
-    #       this option needs additional testing, so defer it to a future PR
-    # real_params = [p for p in model.parameters() if p.dtype == torch.float32]
-    # complex_params = [p for p in model.parameters() if p.dtype == torch.complex64]
-    # optimizer = ZeroRedundancyOptimizer(
-    #     real_params,
-    #     optimizer_class=torch.optim.Adam,
-    #     lr=lr,
-    # )
-    # optimizer_complex = None
-    # if len(complex_params):
-    #     optimizer_complex = ZeroRedundancyOptimizer(
-    #         complex_params,
-    #         optimizer_class=torch.optim.Adam,
-    #         lr=lr,
-    #     )
+    optimizers = _build_optimizers(model, lr)
 
     # Learning rate schedule, stepped after each optimizer step. The checkpoints save its settings,
     # which a restart continues.
@@ -729,29 +746,16 @@ def main(args: argparse.Namespace) -> None:
     warmup_steps = schedule_settings.warmup_steps
     lr_min = schedule_settings.lr_min
 
-    def lr_lambda(step: int) -> float:
-        return schedule_settings.factor(step)
-
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-
+    schedulers = _build_schedulers(
+        optimizers, schedule_settings, checkpoint, restart_step=epoch_number * steps_per_epoch
+    )
     if restart:
-        # load optimizer state
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        # if optimizer_complex is not None:
-        #     optimizer_complex.load_state_dict(torch.load(restart_model)["optimizer_complex"])
-        if "scheduler" in checkpoint:
-            scheduler.load_state_dict(checkpoint["scheduler"])
-        else:
-            # a checkpoint without a schedule: start the schedule at the restart epoch
-            scheduler.last_epoch = epoch_number * steps_per_epoch
-        for group, base_lr in zip(optimizer.param_groups, scheduler.base_lrs):
-            group["lr"] = base_lr * lr_lambda(scheduler.last_epoch)
         print(f"[Rank{rank}] loaded previous optimizer state")
-    step_lr = optimizer.param_groups[0]["lr"]
+    step_lr = optimizers["optimizer"].param_groups[0]["lr"]
     if rank == 0 and (lr_schedule != "constant" or warmup_steps > 0):
         print(
             f"Learning rate schedule: {lr_schedule}, {warmup_steps} warm-up steps, minimum {lr_min} * lr,"
-            f" {total_steps} steps, starting at step {scheduler.last_epoch}"
+            f" {total_steps} steps, starting at step {schedulers[0].last_epoch}"
         )
 
     if args.vis_config and rank == 0:
@@ -869,9 +873,7 @@ def main(args: argparse.Namespace) -> None:
                 training_losses_gpu = torch.zeros(n_models, device=device)
                 train_sobolev_gpu = torch.zeros((), device=device)
             with record_function("epoch_iteration"):
-                optimizer.zero_grad(set_to_none=True)
-                # if optimizer_complex is not None:
-                #     optimizer_complex.zero_grad(set_to_none=True)
+                model.zero_grad(set_to_none=True)
 
                 for batch_idx, (data, target, *sensitivities) in enumerate(train_loader):
                     with record_function("optimizer_step"):
@@ -904,16 +906,13 @@ def main(args: argparse.Namespace) -> None:
                         if should_update_weights:
                             if clip_grad > 0:
                                 torch.nn.utils.clip_grad_norm_(model.parameters(), clip_grad)
-                            optimizer.step()
                             # the learning rate of this step, logged at the end of the epoch
-                            step_lr = optimizer.param_groups[0]["lr"]
-                            scheduler.step()
-                            # if optimizer_complex is not None:
-                            #     optimizer_complex.step()
-
-                            optimizer.zero_grad(set_to_none=True)
-                            # if optimizer_complex is not None:
-                            #     optimizer_complex.zero_grad(set_to_none=True)
+                            step_lr = optimizers["optimizer"].param_groups[0]["lr"]
+                            for optimizer in optimizers.values():
+                                optimizer.step()
+                            for scheduler in schedulers:
+                                scheduler.step()
+                            model.zero_grad(set_to_none=True)
 
                     with record_function("other_losses"):
                         with torch.no_grad():
@@ -995,20 +994,17 @@ def main(args: argparse.Namespace) -> None:
                                 writer.add_scalar(key, history[key], epoch)
 
                 if epoch % n_checkpoint == 0 or epoch == num_epochs - 1:
-                    if hasattr(optimizer, "consolidate_state_dict"):
-                        optimizer.consolidate_state_dict()
-                    # if optimizer_complex is not None:
-                    #     optimizer_complex.consolidate_state_dict()
+                    for optimizer in optimizers.values():
+                        if isinstance(optimizer, ZeroRedundancyOptimizer):
+                            optimizer.consolidate_state_dict()
 
                     if rank == 0:
                         filepath = f"{output_dir}/{epoch:04d}.pt"
                         state = {
-                            "optimizer": optimizer.state_dict(),
-                            "scheduler": scheduler.state_dict(),
+                            **{name: optimizer.state_dict() for name, optimizer in optimizers.items()},
+                            "scheduler": schedulers[0].state_dict(),
                             "lr_schedule": schedule_settings.to_checkpoint(),
                         }
-                        # if optimizer_complex is not None:
-                        #     state["optimizer_complex"] = optimizer_complex.state_dict()
 
                         state["model"] = model.module.state_dict()
                         torch.save(state, filepath)
