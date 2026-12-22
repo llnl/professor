@@ -649,9 +649,12 @@ def main(args: argparse.Namespace) -> None:
     )
 
     if rank == 0:
-        model_stats = summary(model, input_size=(batch_size, n_input, 1, 1), depth=7, device="cpu")
-        with open(f"{output_dir}/model.info", "wb") as f:
-            f.write(str(model_stats).encode("utf-8"))
+        if 'fno' in args.generator_type:
+            print("Skipping model summary step for fno model due to a known issue with the cpu cache")
+        else:
+            model_stats = summary(model, input_size=(batch_size, n_input, 1, 1), depth=7, device="cpu")
+            with open(f"{output_dir}/model.info", "wb") as f:
+                f.write(str(model_stats).encode("utf-8"))
 
     # broadcast parameters & optimizer state from root rank
     model.to(device)  # move to GPU
