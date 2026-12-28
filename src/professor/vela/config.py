@@ -737,7 +737,7 @@ def build_template_config(
     if generator_type in ["3D-triplane"]:
         params["intermediate_channels"] = intermediate_channels
 
-    if generator_type in ["2D-spectral", "3D-spectral"]:
+    if generator_type in ["2D-spectral", "3D-spectral", "2D-fno-tuning"]:
         # Note: some layers in this model type do not support half precision
         conf["model"]["pytorch"]["execution"]["half_precision"] = False
 
