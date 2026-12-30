@@ -53,6 +53,8 @@ test:
   before_script:
     - module load rocm/7.2.1
     - source ${PYTHON_ENVIRONMENT_PATH}/bin/activate
+    # The shared venv's editable installs can point to a different runner checkout.
+    - export PYTHONPATH="$CI_PROJECT_DIR/src:$CI_PROJECT_DIR/plugins/analytical/src${PYTHONPATH:+:$PYTHONPATH}"
   script:
     - flux run -N 1 -n 1 python -m pytest --cov=professor tests
   rules:
