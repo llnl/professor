@@ -14,7 +14,6 @@ from tests.mltrainer_integration_paths import dataset_path
 
 
 class TestEverything(unittest.TestCase):
-
     def test_prof_train_rt_data_field_loss(self):
         """train on the RT data with the pixel-difference and pyramid loss terms switched on"""
         with tempfile.TemporaryDirectory() as run_directory:
@@ -53,7 +52,7 @@ class TestEverything(unittest.TestCase):
                     "--keys",
                     "density,velocity_x,velocity_y,pressure,energy,materials",
                     "--dataset_path",
-                    dataset_path('rayleigh-taylor-single'),
+                    dataset_path("rayleigh-taylor-single"),
                     "--dataset_type",
                     "0",
                     "--dataset_file",

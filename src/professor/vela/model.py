@@ -4,11 +4,12 @@
 
 import logging
 import socket
-from collections import OrderedDict
 from typing import Any, List, Optional
 import numpy as np
 import torch
+from torch.nn.modules.utils import consume_prefix_in_state_dict_if_present
 from torchvision.transforms.functional import vflip
+from professor.torch_models import Generator2DWithFNOTuning
 from professor.vela.config import Config
 from professor.vela.utils import (
     get_object_reference,
@@ -256,33 +257,35 @@ class PyTorchModel(Model):
             # d = torch.device()
             return torch.device("cpu")
 
-    def _load_model(self, model: Any, path: str, device: torch.device) -> None:
-        # NOTE: There is a bug reported specifically for the RadioConvPixelShuffel model
-        # where you have to make a forward call in the cpu before being able
-        # to move to the gpu. This doesn't seem to break the other models.
-        X_val = torch.zeros(1, self._config.n_inputs, 1, 1).to("cpu")
-        model(X_val)
+    def _load_model(self, model: torch.nn.Module, path: str, device: torch.device) -> torch.nn.Module:
+        hybrid = isinstance(model, Generator2DWithFNOTuning)
+        # Legacy pixel-shuffle models need a CPU forward. The FNO caches its
+        # positional grid on the device of its first input.
+        if not hybrid:
+            with torch.no_grad():
+                model(torch.zeros(1, self._config.n_inputs, 1, 1, device="cpu"))
 
         model.to(device)
-        if device.type == "cuda":
-            map_loc = {"cuda:0": f"{device.type}:{device.index}"}
+        if hybrid and hasattr(torch.serialization, "safe_globals"):
+            from neuralop.layers.spectral_convolution import SpectralConv
+
+            # neuralop 2.0 serializes these constructor defaults alongside the tensors.
+            with torch.serialization.safe_globals([SpectralConv, torch.nn.functional.gelu]):
+                checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         else:
-            map_loc = {"cuda:0": f"{device.type}"}
-        checkpoint = torch.load(path, map_location=map_loc)
+            checkpoint = torch.load(path, map_location="cpu")
 
         logger.debug(f"Checkpoint keys: {checkpoint.keys()}")
 
-        new_state_dict = OrderedDict()
-        for k, v in checkpoint["model"].items():
-            name = k.replace("module.", "", 1)
-            new_state_dict[name] = v
-            logger.debug(f"Key Before: {k}")
-            logger.debug(f"Key After: {name}")
-
-        model.load_state_dict(new_state_dict, strict=True)
-        model = model.eval()
-
-        return model
+        state = checkpoint["model"]
+        # neuralop writes an unprefixed dict even inside a DDP state dict.
+        # Preserve PyTorch's separate state._metadata attribute for versioned buffers.
+        if all(key.startswith("module.") or (hybrid and key == "_metadata") for key in state):
+            consume_prefix_in_state_dict_if_present(state, "module.")
+        if hybrid and isinstance(state.get("_metadata"), dict):
+            del state["_metadata"]
+        model.load_state_dict(state, strict=True)
+        return model.eval()
 
     def _get_tensor(self, device: torch.device):
         tensor = torch.tensor(self._config.slider_initial_values).float()
@@ -296,6 +299,9 @@ class PyTorchModel(Model):
 
     def _set_half_precision(self, current_model: ModelCollection):
         if self._config.half_precision:
+            if isinstance(current_model.ref, Generator2DWithFNOTuning):
+                logger.warning("Using full precision for the FNO positional grid and spectral layers")
+                return
             logger.info(f"Enabling half precision for model on {current_model.device}")
             current_model.ref = current_model.ref.half()
             current_model.tensor = current_model.tensor.half()

@@ -43,7 +43,7 @@ def rt_args(run_directory, restart_model="", num_epochs=2, schedule=True):
             "--keys",
             "density,velocity_x,velocity_y,pressure,energy,materials",
             "--dataset_path",
-            dataset_path('rayleigh-taylor-single'),
+            dataset_path("rayleigh-taylor-single"),
             "--dataset_type",
             "0",
             "--dataset_file",
@@ -87,7 +87,6 @@ def cosine_lr(step, total, warmup=5, lr=3e-4, lr_min=0.01):
 
 
 class TestEverything(unittest.TestCase):
-
     def test_prof_train_rt_data_lr_schedule(self):
         """train with warm-up, cosine decay and gradient clipping, then restart from the first epoch"""
         # 101 samples in batches of 10 on one GPU

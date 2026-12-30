@@ -675,6 +675,8 @@ def build_template_config(
     input_offset: Union[list[float], None] = None,
     input_scale: Union[list[float], None] = None,
     log_inputs: Union[list[int], None] = None,
+    fno_scale: float = 0.1,
+    fno_nmodes: int = 8,
 ) -> None:
     """
     Build a template visualization config file
@@ -694,6 +696,8 @@ def build_template_config(
     available_generators = {
         "legacy": "professor.torch_models.Generator",
         "2D": "professor.torch_models.Generator2D",
+        "2D-spectral": "professor.torch_models.Generator2DSpectral",
+        "2D-fno-tuning": "professor.torch_models.Generator2DWithFNOTuning",
         "2D-resize-resnet": "professor.torch_models.GenResizeResNet",
         "3D-triplane": "professor.torch_models.Generator3DTriplane",
         "3D-spectral": "professor.torch_models.Generator3DSpectral",
@@ -713,9 +717,13 @@ def build_template_config(
         params["use_batch_norm"] = False
 
     # Save generator specific options
-    if generator_type in ["2D", "3D-triplane", "3D-spectral", "3D-voxel"]:
+    if generator_type in ["2D", "2D-spectral", "2D-fno-tuning", "3D-triplane", "3D-spectral", "3D-voxel"]:
         params["upscale_type"] = upscale_type
         params["residual"] = residual
+
+    if generator_type == "2D-fno-tuning":
+        params["fno_scale"] = fno_scale
+        params["fno_nmodes"] = fno_nmodes
 
     if generator_type == "2D-resize-resnet":
         params["blocks"] = res_blocks[0] if len(res_blocks) == 1 else list(res_blocks)
@@ -729,7 +737,7 @@ def build_template_config(
     if generator_type in ["3D-triplane"]:
         params["intermediate_channels"] = intermediate_channels
 
-    if generator_type == "3D-spectral":
+    if generator_type in ["2D-spectral", "3D-spectral", "2D-fno-tuning"]:
         # Note: some layers in this model type do not support half precision
         conf["model"]["pytorch"]["execution"]["half_precision"] = False
 

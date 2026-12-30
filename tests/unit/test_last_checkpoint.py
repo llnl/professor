@@ -13,7 +13,6 @@ def touch(path):
 
 
 class TestLastCheckpoint(unittest.TestCase):
-
     def test_missing_or_empty_directory(self):
         with tempfile.TemporaryDirectory() as run:
             self.assertEqual(last_checkpoint(run), ("", -1))

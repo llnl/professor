@@ -329,6 +329,78 @@ class UpscaleBlock2D(nn.Module):
             return self.activation(y)
 
 
+class UpscaleBlock2DSpectral(nn.Module):
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        num_modes: tuple[int, int] = (8, 8),
+        upscale_factor: int = 2,
+        residual: bool = False,
+        bias: bool = False,
+        batch_norm: bool = True,
+        upscale_type: str = "transpose",
+        activation_function: nn.Module | None = None,
+    ):
+        # TODO: add this requirement to the pyproject.toml when this feature is ready
+        from neuralop.layers.spectral_convolution import SpectralConv  # type: ignore
+
+        super().__init__()
+        self._residual: bool = residual
+
+        conv_upscale = upscale_type == "transpose"
+        interp_kwargs = {}
+        if "linear" in upscale_type:
+            upscale_type = "bilinear"
+            interp_kwargs["align_corners"] = True
+        if self._residual and conv_upscale:
+            upscale_type = "bilinear"
+
+        self.skip: nn.Module | None = None
+        if upscale_type not in ["bilinear", "nearest", "transpose"]:
+            raise ValueError(f"Unrecognized layer upscale type: {upscale_type}")
+        if self._residual and upscale_type in ["bilinear", "nearest"]:
+            self.skip = nn.Sequential(
+                nn.Upsample(scale_factor=upscale_factor, mode=upscale_type, **interp_kwargs),
+                nn.Conv2d(in_features, out_features, 1, stride=1, padding="same", bias=False),
+            )
+
+        if conv_upscale:
+            self.main: nn.Module = SpectralConv(
+                in_features,
+                out_features,
+                num_modes,
+                resolution_scaling_factor=upscale_factor,
+                bias=bias,
+            )
+        else:
+            self.main = nn.Sequential(
+                nn.Upsample(scale_factor=upscale_factor, mode=upscale_type, **interp_kwargs),
+                SpectralConv(in_features, out_features, num_modes, bias=bias),
+            )
+
+        if batch_norm:
+            self.norm: nn.Module = nn.BatchNorm2d(out_features)
+        else:
+            self.norm = nn.Identity()
+
+        if activation_function is not None:
+            self.activation: nn.Module = activation_function
+        else:
+            self.activation = nn.Identity()
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        if self._residual:
+            s = self.skip(input)  # type: ignore
+            x = self.main(input)
+            y = self.norm(x)
+            return self.activation(s + y)
+
+        x = self.main(input)
+        y = self.norm(x)
+        return self.activation(y)
+
+
 class AddCoords(nn.Module):
     """Append normalized (y, x) pixel coordinates in [-1, 1] as two extra channels."""
 
