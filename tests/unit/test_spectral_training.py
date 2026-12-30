@@ -109,7 +109,7 @@ def _check_rocm_update(rank, store):
         optimizers = mltrainer._build_optimizers(ddp, lr=0.01)
         reference_adam = torch.optim.Adam(reference.parameters(), lr=0.01)
 
-        torch.nn.functional.mse_loss(ddp(inputs[rank : rank + 1]), target[rank : rank + 1]).backward()
+        torch.nn.functional.mse_loss(ddp(inputs[rank:rank + 1]), target[rank:rank + 1]).backward()
         mltrainer._average_complex_gradients(complex_parameters)
         torch.nn.functional.mse_loss(reference(inputs), target).backward()
         for opt in optimizers.values():
