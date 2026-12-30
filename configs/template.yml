@@ -56,7 +56,7 @@ model:
     execution:
       # half_precision (bool): Whether the model should use half precision.
       half_precision: True
-      # jit (bool): Whether JIT tracing should be used.
+      # Compile inference with torch.compile. The first load can take longer.
       jit: True
 
 # gui (dict): Fields related to the GUI
