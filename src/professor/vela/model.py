@@ -2,6 +2,7 @@
 # contributors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import errno
 import logging
 import socket
 from collections import OrderedDict
@@ -231,12 +232,9 @@ class PyTorchModel(Model):
 
         self._load_checkpoints()
 
-        for i in range(0, self.num_checkpoints):
-            # c = self.CHECKPOINT_STR + str(i)
-            # current_checkpoint = self.__dict__[c]
-
-            self._set_half_precision(self.models[i])
-            self._set_jit_tracing(self.models[i])
+        for model in self.models:
+            self._set_half_precision(model)
+            self._prepare_inference(model)
 
     @property
     def num_gpus(self) -> int:
@@ -300,19 +298,47 @@ class PyTorchModel(Model):
             current_model.ref = current_model.ref.half()
             current_model.tensor = current_model.tensor.half()
 
-    def _set_jit_tracing(self, current_model: ModelCollection):
+    @torch.no_grad()
+    def _prepare_inference(self, model: ModelCollection) -> None:
         if self._config.jit:
-            logger.info(f"Initializing JIT tracing for model on {current_model.device}")
-            current_model.ref = torch.jit.trace(current_model.ref, current_model.tensor)  # type: ignore
-            # do we still need to freeze in modern pytorch?
-            # current_model.ref = torch.jit.freeze(current_model.ref)
-            with torch.no_grad():
-                _ = current_model.ref(current_model.tensor)
-                _ = current_model.ref(current_model.tensor)
-        else:
-            logger.info(f"Jit tracing will not be performe for model on {current_model.device}")
-            with torch.no_grad():
-                _ = current_model.ref(current_model.tensor)
+            compiled = self._compile_for_inference(model)
+            if compiled is not None:
+                model.ref = compiled
+                return
+
+        model.ref(model.tensor)
+
+    @staticmethod
+    def _compile_for_inference(model: ModelCollection) -> torch.nn.Module | None:
+        compile_model = getattr(torch, "compile", None)
+        if compile_model is None:
+            logger.warning("torch.compile is unavailable. Using eager inference on %s.", model.device)
+            return None
+
+        logger.info("Compiling %s for inference on %s", model.path, model.device)
+        try:
+            # Import lazily so eager inference also works on PyTorch 1.x.
+            from torch._dynamo.exc import TorchDynamoException
+
+            compiled = compile_model(model.ref)
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except (ImportError, RuntimeError) as exc:
+            logger.warning("Could not initialize torch.compile on %s. Using eager inference. %s", model.device, exc)
+            return None
+
+        try:
+            # The first forward triggers compilation with the inference dtype and device.
+            compiled(model.tensor)
+        except TorchDynamoException as exc:
+            cause = getattr(exc, "inner_exception", None)
+            if isinstance(cause, (MemoryError, torch.cuda.OutOfMemoryError)):
+                raise cause from exc
+            if isinstance(cause, OSError) and cause.errno in (errno.ENOMEM, errno.ENOSPC, errno.EDQUOT, errno.EMFILE):
+                raise cause from exc
+            logger.warning("Compilation failed on %s. Using eager inference. %s", model.device, exc)
+            return None
+        return compiled
 
     def _move_tensor_to_cpu(self, tensor: torch.Tensor) -> torch.Tensor:
         t = tensor.detach().cpu()

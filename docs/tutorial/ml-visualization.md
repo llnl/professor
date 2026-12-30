@@ -19,7 +19,7 @@ Under `model > pytorch > invocation` you should see many of the same command lin
 Under `model > pytorch > execution` are two settings related to the inference performance of the model.
 
 -   `half_precision` which is wether to use half precision (float16) rather than the models default float32. Using Half precision makes the model faster for visualization. If you are running something like an optimization on the model, you will want to set this to false.
--   `jit` is for just-in-time compilation. Setting this to true should give you faster visualization performance.
+-   `jit` defaults to true. Vela uses `torch.compile` when loading each checkpoint, which can increase startup time and speed up subsequent slider updates. If the compiler is unavailable or its backend fails during warm-up, Vela logs a warning and uses eager inference. Set `jit` to false to use eager inference from startup.
 
 
 === "tuolumne.llnl.gov"
