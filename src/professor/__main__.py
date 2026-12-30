@@ -76,7 +76,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="The absolute file path to a previous model checkpoint '.pt' file.",
     )
 
-
     # Model architecture options
     ma_group = parser.add_argument_group(title="Model Architecture Options")
     ma_group.add_argument(
@@ -162,7 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=GENERATOR_ACTIVATION_FUNCTIONS,
         help="Activation function to use in the generator.",
     )
-    
+
     # Dataset options
     dataset_group = parser.add_argument_group(title="Dataset Options")
     dataset_group.add_argument(
@@ -196,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
         "The number of entries must mach the number of fields in your dataset. "
         "The names here are only used to write out tensorboard training logs.",
     )
-    
+
     scaling_group = parser.add_argument_group(title="Scaling Options")
     scaling_group.add_argument(
         "--field_scaling",
@@ -378,8 +377,10 @@ def build_parser() -> argparse.ArgumentParser:
     performance_group.add_argument(
         "--profile_memory", action="store_true", help="Requires --profile to be set, then enable memory profiling mode."
     )
-    performance_group.add_argument("--compile", action="store_true", help="Whether to use torch.compile to optimize the module.")
-    
+    performance_group.add_argument(
+        "--compile", action="store_true", help="Whether to use torch.compile to optimize the module."
+    )
+
     return parser
 
 
